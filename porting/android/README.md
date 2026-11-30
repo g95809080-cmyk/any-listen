@@ -48,7 +48,7 @@ porting/android/
 | `ui/UiPorts.kt` | `ThemePort` / `ClipboardPort` / `IntentPort`(openUrl·shareFile·openDocument·saveDocument·openAppSettings) + `DirectoryPicker`/`DocumentPicker` 接口 |
 | `tar/TarPort.kt` | commons-compress，`LONGFILE_POSIX`+`BIGNUMBER_POSIX`；解包做**路径穿越防护**（canonicalFile + startsWith 校验）；`.gz`/`.tgz` 自动 gzip |
 | `lifecycle/LifecycleHub.kt` | 前后台/`onTrimMemory`/终止前回调，供 JS 侧做缓存清理 |
-| `audio/AudioPorts.kt` | `AudioFocusManager`（`AUDIOFOCUS_GAIN`、USAGE_MEDIA/CONTENT_TYPE_MUSIC）、`AudioEngine` 枚举、`AudioCapabilities`、`AudioEngineRouter` 接口 + `WebOnlyAudioEngineRouter`（native* 全抛 `EUNSUPPORTED`）—— **`:native-audio` 本阶段不实现，接口先冻结** |
+| `audio/AudioPorts.kt` | `AudioFocusManager`（`AUDIOFOCUS_GAIN`、USAGE_MEDIA/CONTENT_TYPE_MUSIC）、`AudioOutputDeviceMonitor`（输出设备增删与活动路由变化 → JS 回调）、`AudioEngine` 枚举、`AudioCapabilities`、`AudioEngineRouter` 接口 + `WebOnlyAudioEngineRouter`（native* 全抛 `EUNSUPPORTED`）—— **`:native-audio` 本阶段不实现，接口先冻结** |
 
 ### `:bridge` — WebView 与本地 HTTP 的入口
 
@@ -359,7 +359,7 @@ CALL_TYPES = { REQUEST: 0, RESPONSE: 1, CALLBACK_REQUEST: 2, CALLBACK_RESPONSE: 
 JS 侧 `BridgeClient` 用回调名反推成本地函数调用。
 
 **回调名对 Kotlin 完全不透明，不要解析它。** 一次性回调（`onBatch`/`onProgress`）在请求响应到达时
-由 JS 侧自动释放；订阅类（`onEvent`/`onControl`/`onBackground`/`onFocusChange`/`onSystemThemeChanged`）
+由 JS 侧自动释放；订阅类（`onEvent`/`onControl`/`onBackground`/`onFocusChange`/`onOutputDeviceChange`/`onSystemThemeChanged`）
 必须 `keepCallbacks: true`，Kotlin 侧也不该假设它们会消失。
 
 | 调用（JS → Kotlin） | 回调实参位置 | Kotlin 侧取法 |
@@ -371,6 +371,7 @@ JS 侧 `BridgeClient` 用回调名反推成本地函数调用。
 | `lifecycle.onTrimMemory(cb(level))` | 第 1 个 | `ctx.callbackArg(0)`，推 `[level]` |
 | `theme.onSystemThemeChanged(cb(isDark))` | 第 1 个 | `ctx.callbackArg(0)`，推 `[isDark]` |
 | `audio.onFocusChange(cb(type))` | 第 1 个 | `ctx.callbackArg(0)`，推 `['gain'\|'loss'\|'loss_transient'\|'duck']` |
+| `audio.onOutputDeviceChange(cb)` | 第 1 个 | `ctx.callbackArg(0)`，无参数；由 `AudioManager` 输出设备增删或活动路由变化触发 |
 | `mediaSession.onControl(cb(action, value?))` | 第 1 个 | `ctx.callbackArg(0)`，推 `[action, value]`（`seekto` 的 value 是**毫秒**） |
 
 `fs.listTree` 的分批推送是 `onBatch(entries)`，最后请求本身返回 `{total, canceled, id}`，
@@ -390,7 +391,7 @@ JS 侧 `BridgeClient` 用回调名反推成本地函数调用。
 | `settings` | `load` `get` `getAll` `set` `flush` |
 | `power` | `setWakeLock` `startForegroundService` `stopForegroundService` `getBatteryOptimizationStatus` `requestIgnoreBatteryOptimization` |
 | `lifecycle` | `isInForeground` `getEnv` + `onBackground` `onForeground` `onTrimMemory` `onBeforeTerminate` |
-| `audio` | `setEngine` `getEngine` `getCapabilities` `requestFocus` `abandonFocus` `onFocusChange` `nativePlay` `nativePause` `nativeSeek` `nativeSetVolume` `nativeStop`（`native*` 当前一律 `EUNSUPPORTED`，见 PDR-008） |
+| `audio` | `setEngine` `getEngine` `getCapabilities` `requestFocus` `abandonFocus` `onFocusChange` `onOutputDeviceChange` `nativePlay` `nativePause` `nativeSeek` `nativeSetVolume` `nativeStop`（`native*` 当前一律 `EUNSUPPORTED`，见 PDR-008） |
 | `mediaSession` | `setMetadata` `setPlaybackState` `setPosition` `setActions` `onControl` `updateLyricLine` `snapshot` |
 | `notification` | `updateLyric`（单参对象 `{lyricLine,lyricNext,lyricEnabled}`）`showToast` `showMessageBox` `clear`。**故意没有 `postMedia`/`updateMedia`** —— 通知栏本体由 PlaybackService 从 MediaSession 状态渲染，JS 侧靠 `mediaSession.setMetadata/setPlaybackState/setPosition/setActions` 驱动 |
 | `theme` | `getSystemIsDark` `onSystemThemeChanged` |

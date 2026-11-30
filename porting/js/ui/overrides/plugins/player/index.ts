@@ -13,6 +13,9 @@
  */
 
 import * as upstream from '@porting-uplink/plugins/player'
+import { ports } from '@porting/ports'
+import { setPlaying } from '@ui/modules/player/store/commit'
+import { settingState } from '@ui/modules/setting/store/state'
 
 export * from '@porting-uplink/plugins/player'
 
@@ -36,6 +39,7 @@ let playbackActive = false
 let pauseCommitted = true
 let pendingFadeIn = false
 let listenersInstalled = false
+let outputDeviceListenerInstalled = false
 
 const clampVolume = (value: number) => (value < 0 ? 0 : value > 1 ? 1 : value)
 
@@ -109,6 +113,15 @@ const handleAudioPause = () => {
   pauseCommitted = true
 }
 
+const handleOutputDeviceChange = () => {
+  if (!settingState.setting['player.isMediaDeviceChangedPausePlay']) return
+  if (!playbackActive || pauseCommitted || fadePhase === 'out') return
+  console.info('[player] 输出设备已切换，暂停播放')
+  // 只调 setPause() 会让 MiniPlayer 停在“播放中”；先同步 store 里的 playing。
+  setPlaying(false)
+  setPause()
+}
+
 const installListeners = () => {
   if (listenersInstalled) return
   listenersInstalled = true
@@ -116,10 +129,18 @@ const installListeners = () => {
   upstream.onPause(handleAudioPause)
 }
 
+const installOutputDeviceListener = () => {
+  if (outputDeviceListenerInstalled) return
+  outputDeviceListenerInstalled = true
+  navigator.mediaDevices?.addEventListener('devicechange', handleOutputDeviceChange)
+  ports.audio.onOutputDeviceChange(handleOutputDeviceChange)
+}
+
 export const createAudio = () => {
   upstream.createAudio()
   upstream.setVolume(appliedVolume)
   installListeners()
+  installOutputDeviceListener()
 }
 
 export const releasePlayer = async () => {

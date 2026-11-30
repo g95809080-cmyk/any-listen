@@ -2,9 +2,13 @@ package com.anylisten.ports.audio
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import com.anylisten.ports.PortErrorCode
 import com.anylisten.ports.PortException
@@ -89,6 +93,93 @@ class AudioFocusManager(private val context: Context) {
   }
 }
 
+/**
+ * 系统音频输出设备监听。
+ *
+ * WebView 在 Android 上只暴露一个空的 `audiooutput`（deviceId / label 均为空），
+ * 且切换扬声器、有线耳机或蓝牙输出时不保证派发 `devicechange`。上游的
+ * 「输出设备改变时暂停播放」依赖 label 变化，在 Android 上因此永远不会成立。
+ *
+ * 这里同时监听 AudioManager 的输出设备集合和当前媒体活动路由。插入/拔出、
+ * 蓝牙连接/断开由 AudioDeviceCallback 立即触发；设备集合不变、只切换播放目标时
+ * 由 750ms 轮询兜底。多次事件按 150ms 合并，避免一次切换连发两次暂停。
+ */
+class AudioOutputDeviceMonitor(private val context: Context) {
+
+  private val listeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private var started = false
+  private var lastSignature = ""
+
+  private val checkRunnable = Runnable { checkOutputDevices() }
+  private val pollRunnable = object : Runnable {
+    override fun run() {
+      if (!started) return
+      checkOutputDevices()
+      mainHandler.postDelayed(this, 750)
+    }
+  }
+
+  private val mediaAttributes = AudioAttributes.Builder()
+    .setUsage(AudioAttributes.USAGE_MEDIA)
+    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+    .build()
+
+  private val deviceCallback = object : AudioDeviceCallback() {
+    override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) = scheduleCheck()
+
+    override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) = scheduleCheck()
+  }
+
+  fun onOutputDeviceChange(listener: () -> Unit) {
+    if (!started) start()
+    listeners.add(listener)
+  }
+
+  private fun start() {
+    started = true
+    lastSignature = currentSignature()
+    audioManager.registerAudioDeviceCallback(deviceCallback, mainHandler)
+    mainHandler.postDelayed(pollRunnable, 750)
+  }
+
+  private fun scheduleCheck() {
+    mainHandler.removeCallbacks(checkRunnable)
+    mainHandler.postDelayed(checkRunnable, 150)
+  }
+
+  private fun checkOutputDevices() {
+    val next = currentSignature()
+    if (next == lastSignature) return
+    lastSignature = next
+    Log.i(TAG, "audio output devices changed")
+    listeners.forEach { runCatching { it() } }
+  }
+
+  private fun currentSignature(): String {
+    val available = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+      .sortedWith(compareBy<AudioDeviceInfo>({ it.type }, { it.id }))
+      .joinToString("|") { "${it.type}:${it.id}" }
+    val active = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      runCatching {
+        audioManager.getAudioDevicesForAttributes(mediaAttributes)
+          .sortedWith(compareBy<AudioDeviceInfo>({ it.type }, { it.id }))
+          .joinToString("|") { "${it.type}:${it.id}" }
+      }.getOrDefault("")
+    } else {
+      ""
+    }
+    return "$active#$available"
+  }
+
+  private val audioManager: AudioManager
+    get() = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+  private companion object {
+    const val TAG = "AnyListen/AudioOutput"
+  }
+}
+
 enum class AudioEngine(val jsName: String) {
   WEB("web"),
   NATIVE("native");
@@ -135,6 +226,7 @@ interface AudioEngineRouter {
   suspend fun requestFocus(): Boolean
   suspend fun abandonFocus()
   fun onFocusChange(listener: (AudioFocusEvent) -> Unit)
+  fun onOutputDeviceChange(listener: () -> Unit)
 
   suspend fun nativePlay(url: String, volume: Float, rate: Float, preservesPitch: Boolean)
   suspend fun nativePause()
@@ -145,6 +237,7 @@ interface AudioEngineRouter {
 
 class WebOnlyAudioEngineRouter(
   private val focusManager: AudioFocusManager,
+  private val outputDeviceMonitor: AudioOutputDeviceMonitor,
   private val capabilities: AudioCapabilities = AudioCapabilities(),
 ) : AudioEngineRouter {
 
@@ -169,6 +262,8 @@ class WebOnlyAudioEngineRouter(
   override suspend fun abandonFocus() = focusManager.abandonFocus()
 
   override fun onFocusChange(listener: (AudioFocusEvent) -> Unit) = focusManager.onFocusChange(listener)
+
+  override fun onOutputDeviceChange(listener: () -> Unit) = outputDeviceMonitor.onOutputDeviceChange(listener)
 
   override suspend fun nativePlay(url: String, volume: Float, rate: Float, preservesPitch: Boolean) =
     throw nativeUnsupported()

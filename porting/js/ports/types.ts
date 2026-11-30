@@ -270,6 +270,7 @@ export interface AudioPort {
   requestFocus(): Promise<void>
   abandonFocus(): Promise<void>
   onFocusChange(cb: (t: 'gain' | 'loss' | 'loss_transient' | 'duck') => void): void
+  onOutputDeviceChange(cb: () => void): void
   setEngine(engine: 'web' | 'native'): Promise<void>
   getEngine(): Promise<'web' | 'native'>
   getCapabilities(): Promise<AudioCapabilities>

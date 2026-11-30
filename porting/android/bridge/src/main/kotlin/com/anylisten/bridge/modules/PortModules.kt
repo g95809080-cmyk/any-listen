@@ -343,6 +343,11 @@ class AudioModule(private val registry: PortRegistry) : BridgeModule {
       registry.audio.onFocusChange { event: AudioFocusEvent -> ctx.emit(cb, event.jsName) }
       null
     }
+    "onOutputDeviceChange" -> {
+      val cb = ctx.callbackArg(0) ?: ctx.callbackAt(0)
+      registry.audio.onOutputDeviceChange { ctx.emit(cb) }
+      null
+    }
     "nativePlay" -> {
       val opts = args.map(1)
       registry.audio.nativePlay(

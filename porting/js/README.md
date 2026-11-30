@@ -339,7 +339,7 @@ CALL_TYPE = { REQUEST:0, RESPONSE:1, CALLBACK_REQUEST:2, CALLBACK_RESPONSE:3 }
 - **函数实参**在发送端被替换成 `func_<n>_<rand>` 字符串、其下标记进 `callbacks`；
   Kotlin 用 `ctx.callbackAt(order)` / `callbackArg(index)` 取名字，之后用 `[2, callbackName, args]` 反向推事件。
   这是 `listTree(onBatch)` / `watch(onEvent,onReady,onError)` / `downloadTo(onProgress)` /
-  `lifecycle.on*` / `theme.onSystemThemeChanged` / `audio.onFocusChange` / `mediaSession.onControl`
+  `lifecycle.on*` / `theme.onSystemThemeChanged` / `audio.onFocusChange` / `audio.onOutputDeviceChange` / `mediaSession.onControl`
   **唯一**的实现方式 —— 结构化克隆不能传函数，Worker 侧必须先把函数换成名字。
 
 **回调生命周期**（`BridgeClient` 负责）
@@ -347,7 +347,7 @@ CALL_TYPE = { REQUEST:0, RESPONSE:1, CALLBACK_REQUEST:2, CALLBACK_RESPONSE:3 }
 | 类型 | 例子 | 释放时机 |
 |---|---|---|
 | 一次性 | `fs.listTree` 的 `onBatch`、`http.downloadTo` 的 `onProgress` | 请求 resolve/reject 时自动释放 |
-| 订阅 | `fs.watch`、`lifecycle.on*`、`mediaSession.onControl`、`audio.onFocusChange` | 显式 `keepCallbacks: true`；`fs.unwatch(id)` 时释放 |
+| 订阅 | `fs.watch`、`lifecycle.on*`、`mediaSession.onControl`、`audio.onFocusChange`、`audio.onOutputDeviceChange` | 显式 `keepCallbacks: true`；`fs.unwatch(id)` 时释放 |
 
 ### 6.2 主线程 ⇄ Kotlin
 

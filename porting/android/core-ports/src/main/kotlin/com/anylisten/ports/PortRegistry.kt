@@ -3,6 +3,7 @@ package com.anylisten.ports
 import android.content.Context
 import com.anylisten.ports.audio.AudioEngineRouter
 import com.anylisten.ports.audio.AudioFocusManager
+import com.anylisten.ports.audio.AudioOutputDeviceMonitor
 import com.anylisten.ports.audio.WebOnlyAudioEngineRouter
 import com.anylisten.ports.fs.DirectoryPicker
 import com.anylisten.ports.fs.FileSystemPortImpl
@@ -54,8 +55,9 @@ class PortRegistry(
 
   val lifecycle = LifecycleHub()
   val audioFocus = AudioFocusManager(appContext)
+  val audioOutputDevices = AudioOutputDeviceMonitor(appContext)
   val mediaSession: MediaSessionPort = MediaSessionPortImpl()
-  val audio: AudioEngineRouter = WebOnlyAudioEngineRouter(audioFocus)
+  val audio: AudioEngineRouter = WebOnlyAudioEngineRouter(audioFocus, audioOutputDevices)
   val streamRegistry = StreamRegistry(baseUrlProvider = streamBaseUrl, maxEntries = 8192)
 
   /** 由 :app 回填：只在 Activity 存在时可用的宿主能力 */

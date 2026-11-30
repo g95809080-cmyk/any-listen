@@ -426,6 +426,11 @@ const audioPort: AudioPort = {
       logSubscribeError('audio.onFocusChange')
     )
   },
+  onOutputDeviceChange(cb) {
+    void callPort('audio.onOutputDeviceChange', [cb], { keepCallbacks: true }).catch(
+      logSubscribeError('audio.onOutputDeviceChange')
+    )
+  },
   setEngine(engine) {
     return callPort('audio.setEngine', [engine])
   },
