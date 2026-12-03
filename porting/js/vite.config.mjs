@@ -168,10 +168,7 @@ const OVERRIDES = {
   // 部分音源把「作词/作曲/制作人」等制作人员表当作带时间戳的歌词行返回，
   // 播放详情页会把它们显示成歌词。初始化歌词时过滤这些元数据行，上游文件不动。
   'view-main/src/modules/lyric/init': 'ui/overrides/modules/lyric/init.ts',
-  // O-2：曲库页空态。上游 `views/Library/index.svelte:157` 只有 `{#if listInfo}`、没有 else，
-  // 而 `listInfo` 在 `$query.id` 为空时是 undefined → 内容区一个节点都不渲染（纯白、不报错）。
-  // 覆写只改模板，script 段逐行保留。空态里的「导入本地音乐」是手机上加歌的**唯一入口**
-  // （`importLocalFile()` 全仓只有桌面 Aside 的右键菜单在调，移动壳没有 Aside）。
+  // 移动曲库在无 id 时显示歌单目录，有 id 时显示所选歌单。
   'view-main/src/views/Library/index.svelte': 'ui/overrides/views/Library/index.svelte',
   // O-9 / O-10：扩展商店的数据能加载之后的手机布局（D-33）。上游是桌面双列网格
   // （`minmax(300px,1fr)`）+ 卡片 `min-width:300px`，在 393px 视口里 pxtorem 把 300px 压到

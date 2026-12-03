@@ -1913,3 +1913,37 @@ files/cache/proxy/cc157211f0a4218aa791d3dd498e607843338d97382edd22dc0ee8e7d33da2
 证据见 `artifacts/qa-xiaomi-background-auto-next-android4.txt`、`qa-xiaomi-screen-off-auto-next-android4.txt`、`qa-xiaomi-screen-off-media-buttons-android4.txt`、`qa-xiaomi-foreground-return-android4.txt` 和 `qa-xiaomi-android4-return.png`。
 
 本轮结论覆盖 WebView 调度冻结这一条已定位路径；HyperOS 长时间冻结、厂商自启动限制、蓝牙耳机键、音质或不同 OEM 的省电策略仍未系统覆盖。公开 Release 仍为 `v1.0.0-android.1`，`android.4` 是已安装到模拟器和真机的 Debug 候选，`app-release.apk` 未随本轮重建。
+
+## 35. 整夹导入与空白歌单（`android.5`，2026-12-03）
+
+移动曲库此前只在空歌单内提供单曲导入，歌单列表没有创建入口，也没有整夹导入。本轮补齐两条路径：
+
+- 曲库一级页右上角提供「新建歌单」，使用上游 `GeneralListForm` 校验名称并创建 `general` 歌单；
+- 歌单二级页右上角提供「导入歌曲」和「导入文件夹」。「导入歌曲」沿用多选文件浏览器；「导入文件夹」通过 `fs.listTree` 递归收集白名单扩展名，再分批解析元数据并加入当前歌单。
+
+### 35.1 构建与产物
+
+| 项 | 值 |
+|---|---|
+| 版本 | `versionCode=5` / `versionName=1.0.0-android.5` |
+| 大小 | 20,109,246 B |
+| 构建时间 | 2026-12-03 17:15:03 +08:00 |
+| SHA-256 | `9D3DE48DDF3EEACCA627CDBA0B3FCA421487C71F80DF46EDB42D4A793FC9BEE8` |
+| 真机 | Xiaomi 2211133C，Android 16 |
+
+`pnpm verify` 的移植层 TypeScript strict 检查、前端完整构建和冒烟检查通过；`:app:assembleDebug -PskipWeb=true -PrequireWeb=true` 为 `BUILD SUCCESSFUL`。
+
+### 35.2 模拟器验收
+
+- 空名称提交会提示 `Invalid list name`；输入名称后成功创建零歌曲歌单；
+- 导入父目录时同时收录当前目录和子目录的 WAV，忽略目录中的非音频文件；
+- 单次选择两个文件后显示 `2 item selected`，确认后追加到已有歌曲之后；
+- 选择没有音频的目录时提示 `No songs to import in this folder or its subfolders`，原歌单不变；
+- 应用强制停止并重新启动后，歌单和 4 首测试歌曲仍在；
+- 「播放全部」后系统媒体会话为 `PLAYING(3)`，元数据为导入歌曲 `03-Individual`。
+
+验收使用独立测试歌单与 `/sdcard/Music/AnyListenQA31472` 临时目录，完成后均已删除。
+
+### 35.3 真机升级
+
+使用 `adb install -r` 从 `1.0.0-android.4` 覆盖升级到 `1.0.0-android.5`，命令返回 `Success`。设备内版本为 `versionCode=5` / `versionName=1.0.0-android.5`，应用冷启动成功，曲库显示原有 12 个歌单和「新建歌单」入口。

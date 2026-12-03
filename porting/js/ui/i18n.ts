@@ -71,22 +71,19 @@ const dict = {
     'en-us': 'This song is bound to another device. Please re-select the local folder and retry.',
   },
   mobile__library_empty_title: { 'zh-cn': '还没有音乐', 'zh-tw': '還沒有音樂', 'en-us': 'No music yet' },
-  mobile__library_empty_sub: {
-    'zh-cn': '导入手机里的歌曲，建立你的第一个曲库',
-    'zh-tw': '匯入本機的歌曲，建立你的第一個曲庫',
-    'en-us': 'Import songs from this device to start your library',
+  mobile__library_create_playlist: { 'zh-cn': '新建歌单', 'zh-tw': '新增歌單', 'en-us': 'New playlist' },
+  mobile__library_import_files: { 'zh-cn': '导入歌曲', 'zh-tw': '匯入歌曲', 'en-us': 'Import songs' },
+  mobile__library_import_folder: { 'zh-cn': '导入文件夹', 'zh-tw': '匯入資料夾', 'en-us': 'Import folder' },
+  mobile__library_import_folder_empty: {
+    'zh-cn': '这个文件夹及其子文件夹中没有可导入的歌曲',
+    'zh-tw': '這個資料夾及其子資料夾中沒有可匯入的歌曲',
+    'en-us': 'No songs to import in this folder or its subfolders',
   },
-  mobile__library_empty_sub_list: {
-    'zh-cn': '这个歌单还是空的',
-    'zh-tw': '這個歌單還是空的',
-    'en-us': 'This playlist is empty',
+  mobile__library_import_failed: {
+    'zh-cn': '导入本地音乐失败，请重试',
+    'zh-tw': '匯入本機音樂失敗，請重試',
+    'en-us': 'Could not import local music. Try again.',
   },
-  mobile__library_empty_import: {
-    'zh-cn': '导入本地音乐',
-    'zh-tw': '匯入本機音樂',
-    'en-us': 'Import local music',
-  },
-  mobile__library_import: { 'zh-cn': '导入', 'zh-tw': '匯入', 'en-us': 'Import' },
   mobile__library_my_lists: { 'zh-cn': '我的歌单', 'zh-tw': '我的歌單', 'en-us': 'My playlists' },
   mobile__library_list_count: {
     'zh-cn': '{num} 个歌单',

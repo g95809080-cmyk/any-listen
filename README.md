@@ -11,8 +11,8 @@
 
 <p align="center">
   <img alt="Android 10+" src="https://img.shields.io/badge/Android-10%2B-3DDC84?logo=android&logoColor=white">
-  <a href="https://github.com/g95809080-cmyk/any-listen/releases/latest"><img alt="公开 Release" src="https://img.shields.io/badge/release-1.0.0--android.4-4F62D0"></a>
-  <a href="https://github.com/g95809080-cmyk/any-listen/actions/workflows/build-android.yml"><img alt="源码候选" src="https://img.shields.io/badge/candidate-1.0.0--android.4-3DDC84"></a>
+  <a href="https://github.com/g95809080-cmyk/any-listen/releases/latest"><img alt="公开 Release" src="https://img.shields.io/badge/release-1.0.0--android.5-4F62D0"></a>
+  <a href="https://github.com/g95809080-cmyk/any-listen/actions/workflows/build-android.yml"><img alt="源码候选" src="https://img.shields.io/badge/candidate-1.0.0--android.5-3DDC84"></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-AGPL--3.0%20%2B%20Additional%20Terms-6B7280"></a>
   <a href="https://github.com/g95809080-cmyk/any-listen/actions/workflows/build-android.yml"><img alt="Build Android APK" src="https://github.com/g95809080-cmyk/any-listen/actions/workflows/build-android.yml/badge.svg"></a>
 </p>
@@ -42,7 +42,7 @@ Any Listen 原本运行在桌面和 Web 服务端。本项目把同一套曲库�
 
 | 模块 | 能力 |
 |---|---|
-| 本地曲库 | 导入本地音乐，管理歌单、收藏与试听列表 |
+| 本地曲库 | 单选或多选导入歌曲、整夹导入（含子文件夹），新建空白歌单 |
 | 播放 | 后台播放、系统媒体通知与锁屏控制、播放队列、歌词、倍速 |
 | 在线 | 聚合酷狗、酷我、网易、腾讯、咪咕的歌曲、歌单和排行榜；可长按单曲主动缓存或一键缓存当前歌单，完整落盘后标出“已缓存” |
 | 扩展 | 扩展商店、本地安装、LX Music 自定义源批量导入；最多同时启用 3 个源 |
@@ -55,21 +55,21 @@ Any Listen 原本运行在桌面和 Web 服务端。本项目把同一套曲库�
 
 需要 **Android 10（API 29）或更新版本**，目标设备为 `arm64-v8a`。
 
-仓库不提交二进制文件。最新 [v1.0.0-android.4 Release](https://github.com/g95809080-cmyk/any-listen/releases/tag/v1.0.0-android.4) 是 2026-12-01 发布的本地真机验收包，包含主动单曲缓存、歌单缓存队列、列表“已缓存”标识、播放淡入淡出、媒体通知封面增强、熄屏后台切歌修复、切换音频输出设备自动暂停和 `android.2` 版 LX 加载器。该 Release 包含：
+仓库不提交二进制文件。最新 [v1.0.0-android.5 Release](https://github.com/g95809080-cmyk/any-listen/releases/tag/v1.0.0-android.5) 是 2026-12-03 发布的本地真机验收包，新增整夹导入、歌曲多选导入和空白歌单创建，并保留主动缓存、熄屏后台切歌、媒体通知和音频输出设备切换处理。该 Release 包含：
 
-- `anylisten-android-1.0.0-android.4-debug.apk`
+- `anylisten-android-1.0.0-android.5-debug.apk`
 - `lx-api-source-loader-android_0.1.7-android.2.alix`
 - `BUILD-INFO.txt`
 - `SHA256SUMS.txt`
 
-当前源码与 Release 均为 `1.0.0-android.4`，已完成 API 36 模拟器和 Xiaomi 2211133C / Android 16 真机验收。发布包指纹：
+公开的 `1.0.0-android.5` 发布包已完成 API 36 模拟器和 Xiaomi 2211133C / Android 16 真机验收。整夹导入会递归读取子文件夹；新建歌单后可以先保持空列表，再选择单曲、多选文件或导入整个文件夹。下表记录的是发布包指纹：
 
 | 项 | 值 |
 |---|---|
-| 路径 | `porting/android/app/build/outputs/apk/debug/app-debug.apk` |
-| 大小 | 21,279,555 B |
-| 构建时间 | 2026-11-30 14:16:44 +08:00 |
-| SHA-256 | `F5A397C3B1D94F9278166DF2BBD9E0344FA7AF430440AD412380176AB854B40B` |
+| 文件名 | `anylisten-android-1.0.0-android.5-debug.apk` |
+| 大小 | 20,109,246 B |
+| 构建时间 | 2026-12-03 17:15:03 +08:00 |
+| SHA-256 | `9D3DE48DDF3EEACCA627CDBA0B3FCA421487C71F80DF46EDB42D4A793FC9BEE8` |
 
 要获取后续构建，可以在 GitHub Actions 下载最新产物：
 
@@ -88,7 +88,7 @@ Any Listen 原本运行在桌面和 Web 服务端。本项目把同一套曲库�
 
 ## 开始使用
 
-1. 打开「曲库」，导入本地音乐或进入已有歌单。
+1. 在「曲库」点「新建歌单」创建空白歌单，或打开已有歌单。点「导入歌曲」可多选文件，点「导入文件夹」可导入所选目录及其子目录中的歌曲。
 2. 需要在线内容时，进入「设置 → 扩展管理」，安装并启用音源扩展。
 3. 在「在线」搜索歌曲，或浏览歌单、排行榜。
 4. 在「设置 → 备份与恢复」中导出歌单和设置，避免换机或重装后丢失。
@@ -184,11 +184,11 @@ Kotlin 宿主（文件系统 / HTTP / 媒体 / 通知 / 生命周期）
 
 ## 当前状态
 
-当前 `1.0.0-android.4` Debug 候选已在 API 36 模拟器和 Xiaomi 2211133C / Android 16 真机完成覆盖安装、在线播放、熄屏与后台自动下一首、熄屏媒体上一首/下一首、通知保留和回到前台不重复切歌验收，并验证了切换音频输出设备后自动暂停。真机原有 12 个歌单通过内部数据备份迁移后完整保留；旧包与新包调试证书不同，安装时按 Android 要求先卸载旧包再恢复数据。
+当前 `1.0.0-android.5` Debug 包已在 API 36 模拟器和 Xiaomi 2211133C / Android 16 真机完成覆盖安装验收，原有 12 个歌单、设置和队列保持不变。模拟器验证了空白歌单创建、父目录与子目录歌曲导入、文件多选、空目录提示、应用重启后歌曲保留和导入歌曲播放；真机确认新入口可见且版本升级到 `versionCode=5`。
 
 当前边界：
 
-- 公开 Release 已更新为 `android.4`；`app-release.apk` 的 R8 产物仍未重建和真机验证。
+- 公开 Release 已更新为 `android.5`；`app-release.apk` 的 R8 产物仍未重建和真机验证。
 - Android 10–15、横屏、平板、折叠屏和外接指针尚未系统覆盖。
 - 在线专辑、歌手搜索仍缺少对应的扩展接口。
 - 文件选择依赖系统文件路径和所有文件访问权限。

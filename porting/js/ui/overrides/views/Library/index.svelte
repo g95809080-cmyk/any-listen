@@ -121,12 +121,15 @@
     const id = $query.id
     if (id != currentId) {
       currentId = id
+      list = []
       untrack(() => {
         const musicId = $query.mid
         if (!id) return
         void Promise.all([getListMusics(id), getListScrollPosition(id)]).then(([_list, pos]) => {
+          if (id !== currentId) return
           list = _list
           void tick().then(() => {
+            if (id !== currentId) return
             let idx = -1
             if (musicId) {
               idx = _list.findIndex((m) => m.id == musicId)
@@ -144,13 +147,13 @@
     const unsub = musicLibraryEvent.on('listMusicChanged', (ids) => {
       if (!ids.includes(id) || !userListExist(id)) return
       void getListMusics(id).then((_list) => {
-        list = [..._list]
+        if (id === currentId) list = [..._list]
       })
     })
     const unsub2 = musicLibraryEvent.on('listMusicUpdated', (updateInfo) => {
       if (!updateInfo.has(id) || !userListExist(id)) return
       void getListMusics(id).then((_list) => {
-        list = [..._list]
+        if (id === currentId) list = [..._list]
       })
     })
 
@@ -179,7 +182,7 @@
     {#if list.length}
       <MusicList bind:this={musicList} listinfo={listInfo} {list} onscroll={handleScroll} />
     {:else}
-      <MobileEmptyState {listInfo} />
+      <MobileEmptyState />
     {/if}
   {:else if !$userListInited}
     <div class="fallback">

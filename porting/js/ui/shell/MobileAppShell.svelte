@@ -2,11 +2,13 @@
   import Router from '@ui/plugins/svelte-spa-router/Router.svelte'
   import routes, { location, query, replace } from '@ui/plugins/routes'
   import { musicInfo } from '@ui/modules/player/reactive.svelte'
-  import { userListsAll } from '@ui/modules/musicLibrary/reactive.svelte'
-  import { importLocalFile } from '@ui/components/layout/Aside/MyList/action'
+  import { userListInited, userListsAll } from '@ui/modules/musicLibrary/reactive.svelte'
+  import { showNotify } from '@ui/components/apis/notify'
   import { LIST_IDS } from '@any-listen/common/constants'
   import { _locale, i18n } from '@ui/plugins/i18n'
   import { t, tm } from '@porting/ui/i18n'
+  import MobileCreatePlaylist from '@porting/ui/library/MobileCreatePlaylist.svelte'
+  import { importLocalMusic } from '@porting/ui/library/localMusicImport'
   import {
     SETTINGS_SECTION_TITLE_KEYS,
     resolveSettingsRoute,
@@ -37,17 +39,22 @@
           (path === '/settings' && settingsRoute.kind === 'home')
   )
   const isOnline = $derived(path === '/online')
-  const importList = $derived($userListsAll.find((list) => list.id === $query.id))
-  const canImport = $derived(
-    importList != null && importList.id !== LIST_IDS.LAST_PLAYED &&
-      (importList.type === 'default' || importList.type === 'general') &&
-      (importList.meta.songCount > 0 || importList.type === 'general')
-  )
-  const importMusic = () => {
-    if (!importList || !canImport) return
-    void importLocalFile(importList as AnyListen.List.MyListInfo).catch((error: unknown) => {
+  const importList = $derived($userListsAll.find((list) => list.id === $query.id &&
+    list.id !== LIST_IDS.LAST_PLAYED && (list.type === 'default' || list.type === 'general')))
+  let creatingPlaylist = $state(false)
+  let importing = $state(false)
+
+  const importMusic = async (fromFolder: boolean) => {
+    if (!importList || importing) return
+    importing = true
+    try {
+      await importLocalMusic(importList.id, fromFolder)
+    } catch (error) {
       console.error('[mobile] 导入本地音乐失败', error)
-    })
+      showNotify(tm('mobile__library_import_failed'))
+    } finally {
+      importing = false
+    }
   }
 
   /**
@@ -101,9 +108,16 @@
     {#snippet actions()}
       {#if isOnline}
         <MobileOnlineSearch />
-      {:else if isLibrary && canImport}
-        <button class="ab-entry" type="button" aria-label={tm('mobile__library_empty_import')} onclick={importMusic}>
-          {tm('mobile__library_import')}
+      {:else if isLibrary && isRoot && $userListInited}
+        <button class="ab-entry" type="button" onclick={() => { creatingPlaylist = true }}>
+          {tm('mobile__library_create_playlist')}
+        </button>
+      {:else if isLibrary && importList}
+        <button class="ab-entry" type="button" disabled={importing} onclick={() => importMusic(false)}>
+          {tm('mobile__library_import_files')}
+        </button>
+        <button class="ab-entry" type="button" disabled={importing} onclick={() => importMusic(true)}>
+          {tm('mobile__library_import_folder')}
         </button>
       {/if}
     {/snippet}
@@ -116,6 +130,7 @@
   {/if}
   <MobileTabBar />
 </div>
+<MobileCreatePlaylist bind:visible={creatingPlaylist} />
 
 <style lang="less">
   .shell {
@@ -158,7 +173,7 @@
     justify-content: center;
     min-width: var(--touch-min);
     height: var(--touch-min);
-    padding: 0 14px;
+    padding: 0 10px;
     font-size: 13px;
     font-weight: 500;
     color: var(--color-primary-font);
@@ -170,6 +185,9 @@
 
     &:active {
       background-color: var(--color-primary-background-active);
+    }
+    &:disabled {
+      opacity: 0.5;
     }
   }
   /* 子页面自己带滚动容器（VirtualizedList / settings list），外层不再滚 */
