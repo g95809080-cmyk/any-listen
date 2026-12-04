@@ -577,6 +577,14 @@ window.__anylisten_bridge_recv__(frameJson)   // 名字是硬约定，改了收�
 
 ---
 
+### 小米 CarWith 的音乐卡片
+
+2026-12-04 在小米 2211133C（Android 16、CarWith 4.0.1）验证：CarWith 直接读取活跃的 `MediaSessionCompat`，不会绑定 `MediaBrowserService`。Any Listen 开始播放后，CarWith 分屏右侧会显示歌曲名、歌手和封面，播放、暂停、上一首、下一首均可直接控制。
+
+使用时先让 Any Listen 产生播放会话，再连接 CarWith；播放服务已退出、没有活跃会话时，卡片不会出现。此路径不依赖 CarWithin 转发、不切换手机音乐源，也不需要在 CarWithin 中自绘卡片。CarWith 卡片的滚动歌词和“默认音乐应用”设置不属于标准媒体会话能力，本次未改动。
+
+---
+
 ## 8. 排错
 
 | 症状 | 原因 / 处理 |
