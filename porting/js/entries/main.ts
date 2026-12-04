@@ -120,7 +120,12 @@ const audioEngine = createAudioEngineRouter()
  * 否则拖进度条会跳到 1000 倍位置。
  */
 ports.mediaSession.onControl((action, value) => {
-  const details = action === 'seekto' && typeof value === 'number' ? { seekTime: value / 1000 } : undefined
+  const details =
+    action === 'seekto' && typeof value === 'number'
+      ? { seekTime: value / 1000 }
+      : action === 'playmode' && typeof value === 'number'
+        ? { playMode: value }
+        : undefined
   mediaSessionShim.dispatch(action as MediaSessionAction, details)
 })
 

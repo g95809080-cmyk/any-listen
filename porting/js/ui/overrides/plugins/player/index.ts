@@ -104,6 +104,10 @@ const handleAudioPlaying = () => {
   pauseCommitted = false
   if (!pendingFadeIn) return
   pendingFadeIn = false
+  if (skipAnimation()) {
+    applyVolume(targetVolume)
+    return
+  }
   startFade(appliedVolume, targetVolume, FADE_IN_MS, 'in')
 }
 

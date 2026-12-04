@@ -53,6 +53,7 @@ import {
   SETTINGS_BACKUP_VERSION,
 } from '../host/app/modules/backup/settings'
 import { filterLyricMetadata } from '../ui/lyric/filterMetadata'
+import { normalizeLrcForCarWith } from '../ui/lyric/normalizeLrc'
 import { initDeviceId } from '../../../source/packages/shared/app/common/deviceId'
 import defaultSetting from '../../../source/packages/shared/common/defaultSetting'
 import { extensionState } from '../../../source/packages/shared/app/modules/worker/extensionService/state'
@@ -897,6 +898,30 @@ function testLyricMetadataFilter(): void {
   )
 }
 
+function testCarWithLrcNormalize(): void {
+  const raw = [
+    '[ti:Test]',
+    '[0:0.0]开头',
+    '[0:12.5]单分一位',
+    '[01:02.34][02:03.456]副歌<0,200>部分',
+    '[01:10.00]带括号[副歌]',
+    '{"t":100}',
+    '无时间行',
+  ].join('\n')
+
+  assertEqual(
+    normalizeLrcForCarWith(raw, 0).split('\n'),
+    [
+      '[00:00.001]开头',
+      '[00:12.500]单分一位',
+      '[01:02.340]副歌部分',
+      '[01:10.000]带括号[副歌] ',
+      '[02:03.456]副歌部分',
+    ],
+    'CarWith LRC 规范化'
+  )
+}
+
 async function testExtensionVmMessages(): Promise<void> {
   await vmShim.initVmShim()
   let received: unknown
@@ -1218,6 +1243,7 @@ export async function runSmoke(): Promise<{ results: SmokeResult[]; nativeCalls:
   check('PortError 序列化', testPortError)
   check('SQL 参数归一化（同名命名参数去重）', testSqlParams)
   check('歌词制作信息过滤', testLyricMetadataFilter)
+  check('CarWith LRC 规范化', testCarWithLrcNormalize)
   check('设置备份导出与恢复筛选', testSettingsBackup)
   await checkAsync('扩展沙箱任务内存扩容与销毁', qaVmGrowth)
   await checkAsync('扩展沙箱双向消息', testExtensionVmMessages)

@@ -91,16 +91,25 @@ object Serialize {
   )
 
   fun metadata(m: MediaMetadataSnapshot?): Map<String, Any?>? = m?.let {
-    mapOf("title" to it.title, "artist" to it.artist, "album" to it.album, "artworkUrl" to it.artworkUrl)
+    mapOf(
+      "mediaId" to it.mediaId,
+      "title" to it.title,
+      "artist" to it.artist,
+      "album" to it.album,
+      "artworkUrl" to it.artworkUrl,
+    )
   }
 
   fun snapshot(s: PlaybackSnapshot): Map<String, Any?> = mapOf(
     "isPlaying" to s.isPlaying,
+    "playbackState" to s.playbackState,
     "positionMs" to s.positionMs,
     "durationMs" to s.durationMs,
     "playbackRate" to s.playbackRate,
     "actions" to s.actions.map { it.jsName },
     "lyricLine" to s.lyricLine,
+    "lyricsStatus" to s.lyricsStatus,
+    "playMode" to s.playMode,
   )
 
   fun capabilities(c: AudioCapabilities): Map<String, Any?> = mapOf(

@@ -5,14 +5,28 @@ package com.anylisten.ports.media
  * MediaSession / 通知栏的只读投影（spec §5.1），因此不做持久化、不做二次加工。
  */
 data class MediaMetadataSnapshot(
+  val mediaId: String = "",
   val title: String = "",
   val artist: String = "",
   val album: String = "",
   val artworkUrl: String? = null,
 )
 
+data class MediaLyricsSnapshot(
+  val mediaId: String = "",
+  val whole: String? = null,
+  val line: String? = null,
+  val status: Int = STATUS_NONE,
+) {
+  companion object {
+    const val STATUS_AVAILABLE = 0
+    const val STATUS_NONE = 2
+  }
+}
+
 data class PlaybackSnapshot(
   val isPlaying: Boolean = false,
+  val playbackState: String = "none",
   val positionMs: Long = 0,
   val durationMs: Long = 0,
   val playbackRate: Float = 1f,
@@ -20,8 +34,15 @@ data class PlaybackSnapshot(
   val actions: Set<MediaAction> = DEFAULT_ACTIONS,
   /** 上下文一行为通知栏歌词（`player.isShowMediaSessionLyric`） */
   val lyricLine: String? = null,
+  val lyricsWhole: String? = null,
+  val lyricsStatus: Int = MediaLyricsSnapshot.STATUS_NONE,
+  val playMode: Int = PLAY_MODE_LIST_LOOP,
 ) {
   companion object {
+    const val PLAY_MODE_RANDOM = 0
+    const val PLAY_MODE_SINGLE_LOOP = 1
+    const val PLAY_MODE_LIST_LOOP = 2
+
     val DEFAULT_ACTIONS: Set<MediaAction> = setOf(
       MediaAction.PLAY,
       MediaAction.PAUSE,
@@ -41,7 +62,8 @@ enum class MediaAction(val jsName: String) {
   SEEK_FORWARD("seekforward"),
   SEEK_TO("seekto"),
   PREVIOUS_TRACK("previoustrack"),
-  NEXT_TRACK("nexttrack");
+  NEXT_TRACK("nexttrack"),
+  PLAY_MODE("playmode");
 
   companion object {
     fun fromJs(name: String): MediaAction? = entries.firstOrNull { it.jsName == name.lowercase() }
@@ -59,6 +81,8 @@ interface MediaSessionPort {
   fun setPosition(durationMs: Long, positionMs: Long, playbackRate: Float)
   fun setActions(actions: Set<MediaAction>)
   fun updateLyricLine(line: String?)
+  fun updateLyrics(whole: String?, line: String?, status: Int, mediaId: String? = null)
+  fun setPlayMode(playMode: Int)
   /** 系统/耳机键/通知栏 → JS 的控制回调 */
   fun onControl(listener: (MediaAction, Double?) -> Unit)
   /** 页面销毁后旧的 JS 回调不再可用，需要在新页面订阅前清理。 */
@@ -79,6 +103,8 @@ interface MediaSessionSink {
   fun onPositionChanged(durationMs: Long, positionMs: Long, playbackRate: Float)
   fun onActionsChanged(actions: Set<MediaAction>)
   fun onLyricLineChanged(line: String?)
+  fun onLyricsChanged(lyrics: MediaLyricsSnapshot) {}
+  fun onPlayModeChanged(playMode: Int) {}
 }
 
 /**
@@ -96,11 +122,21 @@ class MediaSessionPortImpl(
   private var positionUpdatedAt = monotonicMillis()
   private var actions: Set<MediaAction> = PlaybackSnapshot.DEFAULT_ACTIONS
   private var lyricLine: String? = null
+  private var lyrics: MediaLyricsSnapshot = MediaLyricsSnapshot()
+  private var playMode: Int = PlaybackSnapshot.PLAY_MODE_LIST_LOOP
   private val listeners = java.util.concurrent.CopyOnWriteArrayList<(MediaAction, Double?) -> Unit>()
   @Volatile private var sink: MediaSessionSink? = null
 
+  @Synchronized
   override fun setMetadata(metadata: MediaMetadataSnapshot?) {
+    val previousId = this.metadata?.mediaId.orEmpty()
+    val nextId = metadata?.mediaId.orEmpty()
     this.metadata = metadata
+    if (metadata == null || (nextId.isNotBlank() && nextId != previousId && lyrics.mediaId != nextId)) {
+      lyrics = MediaLyricsSnapshot(mediaId = nextId, whole = null, line = null, status = MediaLyricsSnapshot.STATUS_NONE)
+      lyricLine = null
+      sink?.onLyricsChanged(lyrics)
+    }
     sink?.onMetadataChanged(metadata)
   }
 
@@ -133,10 +169,49 @@ class MediaSessionPortImpl(
     sink?.onActionsChanged(actions)
   }
 
+  @Synchronized
   override fun updateLyricLine(line: String?) {
     if (lyricLine == line) return
     lyricLine = line
+    lyrics = lyrics.copy(
+      line = line,
+      status = if (!lyrics.whole.isNullOrBlank() || !line.isNullOrBlank()) {
+        MediaLyricsSnapshot.STATUS_AVAILABLE
+      } else {
+        MediaLyricsSnapshot.STATUS_NONE
+      },
+    )
     sink?.onLyricLineChanged(line)
+    sink?.onLyricsChanged(lyrics)
+  }
+
+  @Synchronized
+  override fun updateLyrics(whole: String?, line: String?, status: Int, mediaId: String?) {
+    val activeId = metadata?.mediaId.orEmpty()
+    val targetId = mediaId?.trim().orEmpty()
+    if (targetId.isNotBlank() && activeId.isNotBlank() && targetId != activeId) {
+      return
+    }
+    val normalizedWhole = whole?.takeIf { it.isNotBlank() }
+    val normalizedLine = line?.trim()?.takeIf { it.isNotEmpty() }
+    val next = MediaLyricsSnapshot(
+      mediaId = targetId.ifBlank { activeId },
+      whole = normalizedWhole,
+      line = normalizedLine,
+      status = status,
+    )
+    if (lyrics == next) return
+    lyrics = next
+    lyricLine = normalizedLine
+    sink?.onLyricsChanged(next)
+  }
+
+  @Synchronized
+  override fun setPlayMode(playMode: Int) {
+    val normalized = playMode.coerceIn(PlaybackSnapshot.PLAY_MODE_RANDOM, PlaybackSnapshot.PLAY_MODE_LIST_LOOP)
+    if (this.playMode == normalized) return
+    this.playMode = normalized
+    sink?.onPlayModeChanged(normalized)
   }
 
   override fun onControl(listener: (MediaAction, Double?) -> Unit) {
@@ -152,11 +227,15 @@ class MediaSessionPortImpl(
   @Synchronized
   override fun snapshot(): PlaybackSnapshot = PlaybackSnapshot(
     isPlaying = playbackState == "playing",
+    playbackState = playbackState,
     positionMs = currentPosition(monotonicMillis()),
     durationMs = durationMs,
     playbackRate = playbackRate,
     actions = actions,
     lyricLine = lyricLine,
+    lyricsWhole = lyrics.whole,
+    lyricsStatus = lyrics.status,
+    playMode = playMode,
   )
 
   private fun currentPosition(now: Long): Long {
@@ -168,6 +247,8 @@ class MediaSessionPortImpl(
   override fun attachSink(sink: MediaSessionSink?) {
     this.sink = sink
     if (sink == null) return
+    sink.onLyricsChanged(lyrics)
+    sink.onPlayModeChanged(playMode)
     sink.onMetadataChanged(metadata)
     sink.onPlaybackStateChanged(playbackState)
     sink.onPositionChanged(durationMs, positionMs, playbackRate)
@@ -176,4 +257,8 @@ class MediaSessionPortImpl(
   }
 
   fun metadataSnapshot(): MediaMetadataSnapshot? = metadata
+
+  fun lyricsSnapshot(): MediaLyricsSnapshot = lyrics
+
+  fun playModeSnapshot(): Int = playMode
 }

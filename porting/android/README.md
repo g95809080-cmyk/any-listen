@@ -579,9 +579,14 @@ window.__anylisten_bridge_recv__(frameJson)   // 名字是硬约定，改了收�
 
 ### 小米 CarWith 的音乐卡片
 
-2026-12-04 在小米 2211133C（Android 16、CarWith 4.0.1）验证：CarWith 直接读取活跃的 `MediaSessionCompat`，不会绑定 `MediaBrowserService`。Any Listen 开始播放后，CarWith 分屏右侧会显示歌曲名、歌手和封面，播放、暂停、上一首、下一首均可直接控制。
+2026-12-05 在小米 2211133C（Android 16、CarWith 4.0.1）验证：CarWith 直接监听活跃的 `MediaSessionCompat`（不依赖 `MediaBrowserService`、无需 Root / LSPosed），Any Listen 播放后分屏右侧原生音乐卡片可完整展示并控制：
 
-使用时先让 Any Listen 产生播放会话，再连接 CarWith；播放服务已退出、没有活跃会话时，卡片不会出现。此路径不依赖 CarWithin 转发、不切换手机音乐源，也不需要在 CarWithin 中自绘卡片。CarWith 卡片的滚动歌词和“默认音乐应用”设置不属于标准媒体会话能力，本次未改动。
+- **歌词**：`lyric/init.ts` 将歌词经 `normalizeLrcForCarWith()` 规范化为 `[MM:SS.mmm]` 后写入 `ucar.media.metadata.LYRICS_WHOLE` / `LYRICS_LINE` / `LYRICS_STATUS`，支持 CarWith 原生多行滚动歌词与歌词放大。
+- **封面与进度**：`PlaybackService` 统一拉取并缩放封面（最大 512px、内存 LRU 缓存、无封面回退应用图标）写入 `METADATA_KEY_DISPLAY_ICON`（不传需 token 的本地 URI），配合稳定 `METADATA_KEY_MEDIA_ID`、1 秒节流 `onTimeupdate` 与暂停态 `speed=0f`，避免时长微调重置歌词或进度停在 `00:00`。
+- **播控与播放模式**：支持播放/暂停/切歌/拖拽进度及 `ucar.media.metadata.PLAY_MODE` / `ucar.media.action.PLAY_MODE` 双向切换；移除上游 `Silence02s.mp3` 空白音频以消除切歌时的 `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK` 焦点抖动。
+- **后台恢复**：暂停态下 `MainActivity.onDestroy()` 保留后台 `WebPlaybackRuntime` 与 `PlaybackService`，`onStartCommand()` 接管 `MediaButtonReceiver` 媒体键，可直接从车机卡片或按键后台恢复播放。
+
+边界说明：CarWith 左侧应用列表与“更换音源”白名单由 CarWith 本地配置控制，非 Root 方案下无法将 Any Listen 加入应用列表，需先让 Any Listen 建立活跃播放会话后由右侧卡片自动接管。
 
 ---
 

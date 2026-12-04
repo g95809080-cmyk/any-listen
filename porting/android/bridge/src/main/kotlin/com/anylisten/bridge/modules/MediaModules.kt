@@ -8,7 +8,9 @@ import com.anylisten.ports.PortErrorCode
 import com.anylisten.ports.PortException
 import com.anylisten.ports.PortRegistry
 import com.anylisten.ports.media.MediaAction
+import com.anylisten.ports.media.MediaLyricsSnapshot
 import com.anylisten.ports.media.MediaMetadataSnapshot
+import com.anylisten.ports.media.PlaybackSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -29,6 +31,7 @@ class MediaSessionModule(private val registry: PortRegistry) : BridgeModule {
       registry.mediaSession.setMetadata(
         if (map.isEmpty()) null
         else MediaMetadataSnapshot(
+          mediaId = map["mediaId"]?.toString() ?: "",
           title = map["title"]?.toString() ?: "",
           artist = map["artist"]?.toString() ?: "",
           album = map["album"]?.toString() ?: "",
@@ -66,6 +69,25 @@ class MediaSessionModule(private val registry: PortRegistry) : BridgeModule {
     }
     "updateLyricLine" -> {
       registry.mediaSession.updateLyricLine(args.strOrNull(0))
+      null
+    }
+    "updateLyrics" -> {
+      val map = args.map(0)
+      val whole = map["whole"] as? String
+      val line = map["line"] as? String
+      val status = (map["status"] as? Number)?.toInt()
+        ?: if (!whole.isNullOrBlank() || !line.isNullOrBlank()) {
+          MediaLyricsSnapshot.STATUS_AVAILABLE
+        } else {
+          MediaLyricsSnapshot.STATUS_NONE
+        }
+      val mediaId = map["mediaId"]?.toString()
+      registry.mediaSession.updateLyrics(whole, line, status, mediaId)
+      null
+    }
+    "setPlayMode" -> {
+      val mode = args.int(0, PlaybackSnapshot.PLAY_MODE_LIST_LOOP)
+      registry.mediaSession.setPlayMode(mode)
       null
     }
     "snapshot" -> Serialize.snapshot(registry.mediaSession.snapshot())

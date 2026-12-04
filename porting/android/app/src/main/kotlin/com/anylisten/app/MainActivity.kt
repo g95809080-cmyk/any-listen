@@ -305,7 +305,10 @@ class MainActivity : ComponentActivity() {
 
   override fun onDestroy() {
     val ownsBindings = AppGraph.currentActivity?.get() === this
-    val keepPlaying = ownsBindings && registry.mediaSession.snapshot().isPlaying && AppGraph.playbackService != null
+    val snapshot = registry.mediaSession.snapshot()
+    val keepSession = ownsBindings &&
+      AppGraph.playbackService != null &&
+      snapshot.playbackState != "none"
     if (ownsBindings) {
       AppGraph.currentActivity = null
     }
@@ -314,7 +317,7 @@ class MainActivity : ComponentActivity() {
     pendingSaveDoc?.cancel()
     pendingSaveSource = null
     webViewAttached = false
-    if (ownsBindings && !keepPlaying) {
+    if (ownsBindings && !keepSession) {
       AppGraph.stopWebPlayback()
       registry.mediaSession.clearControlListeners()
     }
@@ -324,7 +327,7 @@ class MainActivity : ComponentActivity() {
     }
     rootLayout.removeView(webView)
     when {
-      keepPlaying -> AppGraph.keepBackgroundRuntime(runtime)
+      keepSession -> AppGraph.keepBackgroundRuntime(runtime)
       ownsBindings -> AppGraph.retireRuntime(runtime)
       else -> runtime.destroy()
     }

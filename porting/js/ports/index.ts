@@ -46,6 +46,8 @@ import {
   type LifecyclePort,
   type LogPort,
   type MediaSessionAction,
+  type MediaSessionLyrics,
+  type MediaSessionMetadata,
   type MediaSessionPort,
   type NotificationPort,
   type PowerPort,
@@ -468,6 +470,12 @@ const mediaSessionPort: MediaSessionPort = {
   updateLyricLine(line) {
     fireAndForget('mediaSession.updateLyricLine', [line])
   },
+  updateLyrics(lyrics) {
+    fireAndForget('mediaSession.updateLyrics', [lyrics])
+  },
+  setPlayMode(mode) {
+    fireAndForget('mediaSession.setPlayMode', [mode])
+  },
   snapshot() {
     return callPort('mediaSession.snapshot', [])
   },
@@ -550,6 +558,8 @@ export type {
   LifecyclePort,
   LogPort,
   MediaSessionAction,
+  MediaSessionLyrics,
+  MediaSessionMetadata,
   MediaSessionPort,
   NotificationPort,
   PowerPort,

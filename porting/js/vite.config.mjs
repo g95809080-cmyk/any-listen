@@ -168,6 +168,10 @@ const OVERRIDES = {
   // 部分音源把「作词/作曲/制作人」等制作人员表当作带时间戳的歌词行返回，
   // 播放详情页会把它们显示成歌词。初始化歌词时过滤这些元数据行，上游文件不动。
   'view-main/src/modules/lyric/init': 'ui/overrides/modules/lyric/init.ts',
+  // Android 已有原生 PlaybackService 持有系统 MediaSession，移除上游 Silence02s.mp3 空白音频
+  // 避免焦点抖动与异步 pause 竞态；补齐 mediaId、持续进度同步和 CarWith 播放模式同步。
+  'view-main/src/modules/player/init/mediaSessionInfo':
+    'ui/overrides/modules/player/init/mediaSessionInfo.ts',
   // 移动曲库在无 id 时显示歌单目录，有 id 时显示所选歌单。
   'view-main/src/views/Library/index.svelte': 'ui/overrides/views/Library/index.svelte',
   // O-9 / O-10：扩展商店的数据能加载之后的手机布局（D-33）。上游是桌面双列网格

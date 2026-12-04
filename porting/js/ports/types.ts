@@ -230,6 +230,22 @@ export type MediaSessionAction =
   | 'seekto'
   | 'previoustrack'
   | 'nexttrack'
+  | 'playmode'
+
+export interface MediaSessionMetadata {
+  mediaId?: string
+  title: string
+  artist: string
+  album: string
+  artworkUrl: string | null
+}
+
+export interface MediaSessionLyrics {
+  mediaId?: string
+  whole: string | null
+  line: string | null
+  status: number
+}
 
 /**
  * §9.1 冻结签名：与 `navigator.mediaSession` 替身一一对应。
@@ -239,7 +255,7 @@ export type MediaSessionAction =
  * 全从 `MediaSessionCompat.Callback` 走到这里。
  */
 export interface MediaSessionPort {
-  setMetadata(m: { title: string; artist: string; album: string; artworkUrl: string | null } | null): void
+  setMetadata(m: MediaSessionMetadata | null): void
   setPlaybackState(s: 'none' | 'paused' | 'playing'): void
   setPosition(p: { durationMs: number; positionMs: number; playbackRate: number }): void
   setActions(actions: MediaSessionAction[]): void
@@ -251,13 +267,20 @@ export interface MediaSessionPort {
   onControl(cb: (action: MediaSessionAction | string, value?: number) => void): void
   /** 通知栏歌词行（MediaSession 侧的另一条通路，`PlaybackService` 决定用不用） */
   updateLyricLine(line: string | null): void
+  /** 车机 / 系统媒体会话歌词（整首规范化 LRC + 当前行兜底 + 状态位） */
+  updateLyrics(lyrics: MediaSessionLyrics): void
+  /** 同步播放模式（0=随机, 1=单曲循环, 2=列表循环） */
+  setPlayMode(mode: number): void
   snapshot(): Promise<{
     isPlaying: boolean
+    playbackState: 'none' | 'paused' | 'playing'
     positionMs: number
     durationMs: number
     playbackRate: number
     actions: string[]
     lyricLine: string | null
+    lyricsStatus: number
+    playMode: number
   }>
 }
 

@@ -22,11 +22,13 @@ interface MediaSessionDetails {
   seekOffset?: number
   seekTime?: number
   fastSeek?: boolean
+  playMode?: number
 }
 
 type ActionHandler = ((details?: MediaSessionDetails) => void) | null
 
 interface MediaMetadataLike {
+  mediaId?: string
   title?: string
   artist?: string
   album?: string
@@ -132,6 +134,7 @@ export class BridgeMediaSession {
         value == null
           ? null
           : {
+              mediaId: value.mediaId ?? '',
               title: value.title ?? '',
               artist: value.artist ?? '',
               album: value.album ?? '',
@@ -145,7 +148,10 @@ export class BridgeMediaSession {
     }
     if (this.pendingActions) {
       this.pendingActions = false
-      ports.mediaSession.setActions([...this.handlers.keys()] as MediaSessionAction[])
+      const standardActions = [...this.handlers.keys()].filter(
+        (name) => name !== 'playmode'
+      ) as MediaSessionAction[]
+      ports.mediaSession.setActions(standardActions)
     }
   }
 }

@@ -9,23 +9,36 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
+import android.util.Base64
 import android.util.Log
+import android.util.LruCache
+import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.media.app.NotificationCompat.MediaStyle
+import androidx.media.session.MediaButtonReceiver
 import com.anylisten.ports.PortRegistry
 import com.anylisten.ports.media.MediaAction
+import com.anylisten.ports.media.MediaLyricsSnapshot
 import com.anylisten.ports.media.MediaMetadataSnapshot
 import com.anylisten.ports.media.MediaSessionSink
+import com.anylisten.ports.media.PlaybackSnapshot
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,6 +67,7 @@ class PlaybackService : android.app.Service() {
   private lateinit var registry: PortRegistry
   private lateinit var mediaSession: MediaSessionCompat
   private var foregroundStarted = false
+  @Volatile private var destroyed = false
 
   /** `refreshNotification()` 的批次合并标记（见该方法的注释）；sink 回调可能来自 IO 线程，故 @Volatile */
   @Volatile private var refreshScheduled = false
@@ -62,28 +76,50 @@ class PlaybackService : android.app.Service() {
   /** 通知栏歌词（`player.isShowMediaSessionLyric`）与展开态第二行 */
   @Volatile private var lyricLine: String? = null
   @Volatile private var lyricNext: String? = null
-  @Volatile private var lyricEnabled: Boolean = true
+  @Volatile private var lyricEnabled: Boolean = false
   @Volatile private var metadataDurationMs: Long = -1
   @Volatile private var currentMetadata: MediaMetadataSnapshot? = null
+  @Volatile private var currentLyrics: MediaLyricsSnapshot = MediaLyricsSnapshot()
+  @Volatile private var currentPlayMode: Int = PlaybackSnapshot.PLAY_MODE_LIST_LOOP
   @Volatile private var currentArtwork: Bitmap? = null
   @Volatile private var currentArtworkUrl: String? = null
+  @Volatile private var artworkFailed: Boolean = false
+  private var fallbackArtwork: Bitmap? = null
+  private val artworkCache = LruCache<String, Bitmap>(ARTWORK_CACHE_LIMIT)
 
   private val artworkScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private var artworkJob: Job? = null
 
+  private fun runOnMain(block: () -> Unit) {
+    if (destroyed) return
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      block()
+    } else {
+      mainHandler.post {
+        if (!destroyed) block()
+      }
+    }
+  }
+
   private val sessionSink = object : MediaSessionSink {
     override fun onMetadataChanged(metadata: MediaMetadataSnapshot?) {
-      applyMetadata(metadata)
-      refreshNotification()
+      runOnMain {
+        applyMetadata(metadata)
+        refreshNotification()
+      }
     }
 
     override fun onPlaybackStateChanged(state: String) {
-      applyPlaybackState(state)
-      refreshNotification()
+      runOnMain {
+        applyPlaybackState(state)
+        refreshNotification()
+      }
     }
 
     override fun onPositionChanged(durationMs: Long, positionMs: Long, playbackRate: Float) {
-      applyPosition(durationMs, positionMs, playbackRate)
+      runOnMain {
+        applyPosition(durationMs, positionMs, playbackRate)
+      }
     }
 
     /**
@@ -95,13 +131,42 @@ class PlaybackService : android.app.Service() {
      * 所以这里必须补写一次，否则切歌后外部控制器上的上一首/下一首会停在旧状态。
      */
     override fun onActionsChanged(actions: Set<MediaAction>) {
-      applyPlaybackState(if (registry.mediaSession.snapshot().isPlaying) "playing" else "paused")
-      refreshNotification()
+      runOnMain {
+        applyPlaybackState(registry.mediaSession.snapshot().playbackState)
+        refreshNotification()
+      }
     }
 
     override fun onLyricLineChanged(line: String?) {
-      lyricLine = line
-      refreshNotification()
+      runOnMain {
+        if (lyricEnabled) {
+          lyricLine = line
+          refreshNotification()
+        }
+      }
+    }
+
+    override fun onLyricsChanged(lyrics: MediaLyricsSnapshot) {
+      runOnMain {
+        val previous = currentLyrics
+        currentLyrics = lyrics
+        val wholeChanged = previous.whole != lyrics.whole
+        val statusChanged = previous.status != lyrics.status
+        val fallbackLineChanged = lyrics.whole.isNullOrBlank() && previous.line != lyrics.line
+        if (currentMetadata != null && (wholeChanged || statusChanged || fallbackLineChanged)) {
+          applyMetadata(currentMetadata)
+        }
+      }
+    }
+
+    override fun onPlayModeChanged(playMode: Int) {
+      runOnMain {
+        if (currentPlayMode == playMode) return@runOnMain
+        currentPlayMode = playMode
+        if (currentMetadata != null) {
+          applyMetadata(currentMetadata)
+        }
+      }
     }
   }
 
@@ -109,6 +174,7 @@ class PlaybackService : android.app.Service() {
 
   override fun onCreate() {
     super.onCreate()
+    destroyed = false
     registry = AppGraph.registry
     createChannel()
     mediaSession = MediaSessionCompat(this, SESSION_TAG).apply {
@@ -117,6 +183,12 @@ class PlaybackService : android.app.Service() {
           MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS,
       )
       setSessionActivity(contentIntent())
+      setMediaButtonReceiver(
+        MediaButtonReceiver.buildMediaButtonPendingIntent(
+          this@PlaybackService,
+          PlaybackStateCompat.ACTION_PLAY_PAUSE,
+        ),
+      )
       setCallback(createSessionCallback())
       isActive = true
     }
@@ -128,11 +200,26 @@ class PlaybackService : android.app.Service() {
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     val action = intent?.action
+    if (action == Intent.ACTION_MEDIA_BUTTON) {
+      if (!AppGraph.hasActiveRuntime()) {
+        ensureForeground()
+        stopSelfSafely()
+        return START_NOT_STICKY
+      }
+      ensureForeground()
+      val handledKey = MediaButtonReceiver.handleIntent(mediaSession, intent)
+      if (handledKey == null) {
+        handleMediaKeyEvent(extractKeyEvent(intent))
+      }
+      return START_NOT_STICKY
+    }
     if (action != null && action.startsWith(ACTION_PREFIX)) {
       when (action) {
         ACTION_PLAY -> control(MediaAction.PLAY)
         ACTION_PAUSE -> control(MediaAction.PAUSE)
-        ACTION_TOGGLE -> control(MediaAction.PLAY)
+        ACTION_TOGGLE -> control(
+          if (registry.mediaSession.snapshot().isPlaying) MediaAction.PAUSE else MediaAction.PLAY,
+        )
         ACTION_NEXT -> control(MediaAction.NEXT_TRACK)
         ACTION_PREV -> control(MediaAction.PREVIOUS_TRACK)
         ACTION_STOP -> {
@@ -151,8 +238,10 @@ class PlaybackService : android.app.Service() {
 
   override fun onDestroy() {
     Log.i(TAG, "PlaybackService destroyed")
+    destroyed = true
     foregroundStarted = false
     artworkScope.cancel()
+    artworkCache.evictAll()
     runCatching {
       stopForeground(STOP_FOREGROUND_REMOVE)
       getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
@@ -176,6 +265,33 @@ class PlaybackService : android.app.Service() {
     override fun onSeekTo(pos: Long) = control(MediaAction.SEEK_TO, pos.toDouble())
     override fun onRewind() = control(MediaAction.SEEK_BACKWARD)
     override fun onFastForward() = control(MediaAction.SEEK_FORWARD)
+    override fun onCustomAction(action: String?, extras: Bundle?) {
+      if (action == ACTION_UCAR_PLAY_MODE) {
+        val mode = extras?.getString(BUNDLE_UCAR_PLAY_MODE)?.toIntOrNull()
+        control(MediaAction.PLAY_MODE, mode?.toDouble())
+      }
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun extractKeyEvent(intent: Intent): KeyEvent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+  } else {
+    intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+  }
+
+  private fun handleMediaKeyEvent(event: KeyEvent?) {
+    if (event == null || event.action != KeyEvent.ACTION_DOWN) return
+    when (event.keyCode) {
+      KeyEvent.KEYCODE_MEDIA_PLAY -> control(MediaAction.PLAY)
+      KeyEvent.KEYCODE_MEDIA_PAUSE -> control(MediaAction.PAUSE)
+      KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> control(
+        if (registry.mediaSession.snapshot().isPlaying) MediaAction.PAUSE else MediaAction.PLAY,
+      )
+      KeyEvent.KEYCODE_MEDIA_NEXT -> control(MediaAction.NEXT_TRACK)
+      KeyEvent.KEYCODE_MEDIA_PREVIOUS -> control(MediaAction.PREVIOUS_TRACK)
+      KeyEvent.KEYCODE_MEDIA_STOP -> control(MediaAction.STOP)
+    }
   }
 
   /**
@@ -191,25 +307,60 @@ class PlaybackService : android.app.Service() {
   }
 
   private fun applyMetadata(metadata: MediaMetadataSnapshot?) {
+    if (destroyed) return
     currentMetadata = metadata
-    val artworkUrl = metadata?.artworkUrl?.takeIf { it.isNotBlank() }
+    if (metadata == null) {
+      artworkJob?.cancel()
+      currentArtworkUrl = null
+      currentArtwork = null
+      artworkFailed = false
+      metadataDurationMs = -1
+      mediaSession.setMetadata(null)
+      return
+    }
+
+    val artworkUrl = metadata.artworkUrl?.takeIf { it.isNotBlank() }
     if (artworkUrl != currentArtworkUrl) {
       currentArtworkUrl = artworkUrl
-      currentArtwork = null
-      loadArtwork(artworkUrl)
+      artworkFailed = false
+      val cached = artworkUrl?.let { artworkCache.get(it) }?.takeUnless { it.isRecycled }
+      if (cached != null) {
+        artworkJob?.cancel()
+        currentArtwork = cached
+      } else {
+        currentArtwork = null
+        loadArtwork(artworkUrl)
+      }
     }
 
     val durationMs = registry.mediaSession.snapshot().durationMs
-    val builder = MediaMetadataCompat.Builder()
-      .putString(MediaMetadataCompat.METADATA_KEY_TITLE, metadata?.title ?: "")
-      .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, metadata?.artist ?: "")
-      .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, metadata?.album ?: "")
-      .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs)
-    if (artworkUrl != null) {
-      builder.putString(MediaMetadataCompat.METADATA_KEY_ART_URI, artworkUrl)
-      builder.putString(MediaMetadataCompat.METADATA_KEY_ALBUM_ART_URI, artworkUrl)
+    val stableMediaId = metadata.mediaId.ifBlank {
+      listOf(metadata.title, metadata.artist, metadata.album).joinToString("|")
     }
-    currentArtwork?.let {
+    val artwork = currentArtwork?.takeUnless { it.isRecycled }
+      ?: if (artworkUrl == null || artworkFailed) getFallbackArtwork() else null
+
+    val builder = MediaMetadataCompat.Builder()
+      .putString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID, stableMediaId)
+      .putString(MediaMetadataCompat.METADATA_KEY_TITLE, metadata.title)
+      .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, metadata.artist)
+      .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, metadata.album)
+      .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, metadata.title)
+      .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, metadata.artist)
+      .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_DESCRIPTION, metadata.album)
+      .putString(KEY_UCAR_TITLE, metadata.title)
+      .putString(KEY_UCAR_ARTIST, metadata.artist)
+      .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs)
+      .putLong(KEY_UCAR_PLAY_MODE, currentPlayMode.toLong())
+      .putLong(KEY_UCAR_LYRICS_STATUS, currentLyrics.status.toLong())
+    currentLyrics.whole?.takeIf { it.isNotBlank() }?.let {
+      builder.putString(KEY_UCAR_LYRICS_WHOLE, it)
+    }
+    currentLyrics.line?.takeIf { it.isNotBlank() }?.let {
+      builder.putString(KEY_UCAR_LYRICS_LINE, it)
+    }
+    artwork?.let {
+      builder.putBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, it)
       builder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, it)
       builder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it)
     }
@@ -222,105 +373,177 @@ class PlaybackService : android.app.Service() {
     if (url == null) return
 
     artworkJob = artworkScope.launch {
-      val bitmap = fetchArtwork(url) ?: return@launch
+      val bitmap = fetchArtwork(url)
       withContext(Dispatchers.Main) {
-        if (currentArtworkUrl != url) return@withContext
-        currentArtwork = bitmap
+        if (destroyed || currentArtworkUrl != url) return@withContext
+        if (bitmap != null) {
+          artworkCache.put(url, bitmap)
+          currentArtwork = bitmap
+          artworkFailed = false
+        } else {
+          currentArtwork = null
+          artworkFailed = true
+        }
         applyMetadata(currentMetadata)
         refreshNotification()
       }
     }
   }
 
+  private fun getFallbackArtwork(): Bitmap? {
+    fallbackArtwork?.takeUnless { it.isRecycled }?.let { return it }
+    val drawable = ContextCompat.getDrawable(this, R.mipmap.ic_launcher) ?: return null
+    val size = 256
+    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    drawable.setBounds(0, 0, size, size)
+    drawable.draw(canvas)
+    fallbackArtwork = bitmap
+    return bitmap
+  }
+
+  private fun decodeScaledBitmap(bytes: ByteArray): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+    var sampleSize = 1
+    while (bounds.outWidth / sampleSize > ARTWORK_MAX_DIM || bounds.outHeight / sampleSize > ARTWORK_MAX_DIM) {
+      sampleSize *= 2
+    }
+    val decoded = BitmapFactory.decodeByteArray(
+      bytes,
+      0,
+      bytes.size,
+      BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+      },
+    ) ?: return null
+    val maxSide = max(decoded.width, decoded.height)
+    if (maxSide <= ARTWORK_MAX_DIM) return decoded
+    val scale = ARTWORK_MAX_DIM.toFloat() / maxSide.toFloat()
+    val targetW = (decoded.width * scale).roundToInt().coerceAtLeast(1)
+    val targetH = (decoded.height * scale).roundToInt().coerceAtLeast(1)
+    val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+    if (scaled !== decoded) decoded.recycle()
+    return scaled
+  }
+
   private fun fetchArtwork(url: String): Bitmap? = runCatching {
+    if (url.startsWith("data:", ignoreCase = true)) {
+      val commaIndex = url.indexOf(',')
+      if (commaIndex <= 0) return@runCatching null
+      val header = url.substring(0, commaIndex)
+      if (!header.contains(";base64", ignoreCase = true)) return@runCatching null
+      val bytes = Base64.decode(url.substring(commaIndex + 1), Base64.DEFAULT)
+      return@runCatching decodeScaledBitmap(bytes)
+    }
+
     val localBase = URL("${AppGraph.httpServer.baseUrl}/")
-    val resolved = if (url.startsWith("http://") || url.startsWith("https://")) {
+    var resolved = if (url.startsWith("http://") || url.startsWith("https://")) {
       URL(url)
     } else {
       URL(localBase, url)
     }
-    val connection = resolved.openConnection() as HttpURLConnection
-    try {
-      connection.instanceFollowRedirects = true
-      connection.connectTimeout = 5_000
-      connection.readTimeout = 8_000
-      connection.setRequestProperty("User-Agent", "AnyListen-Android")
-      if (resolved.host == localBase.host && resolved.port == localBase.port) {
-        connection.setRequestProperty("x-anylisten-token", AppGraph.token)
-      }
-      connection.connect()
-      if (connection.responseCode !in 200..299) return@runCatching null
-
-      val maxBytes = 8 * 1024 * 1024
-      val declaredLength = connection.contentLengthLong
-      if (declaredLength > maxBytes) return@runCatching null
-
-      val output = ByteArrayOutputStream(if (declaredLength > 0) declaredLength.toInt() else 64 * 1024)
-      connection.inputStream.use { input ->
-        val buffer = ByteArray(16 * 1024)
-        var total = 0
-        while (true) {
-          val read = input.read(buffer)
-          if (read < 0) break
-          total += read
-          if (total > maxBytes) return@runCatching null
-          output.write(buffer, 0, read)
+    val maxBytes = 8 * 1024 * 1024
+    for (redirect in 0..3) {
+      val connection = resolved.openConnection() as HttpURLConnection
+      try {
+        connection.instanceFollowRedirects = false
+        connection.connectTimeout = 5_000
+        connection.readTimeout = 8_000
+        connection.setRequestProperty("User-Agent", AppGraph.userAgent)
+        if (resolved.host == localBase.host && resolved.port == localBase.port) {
+          connection.setRequestProperty("x-anylisten-token", AppGraph.token)
         }
+        connection.connect()
+        val code = connection.responseCode
+        if (code in listOf(301, 302, 303, 307, 308)) {
+          val location = connection.getHeaderField("Location") ?: return@runCatching null
+          resolved = URL(resolved, location)
+          continue
+        }
+        if (code !in 200..299) return@runCatching null
+
+        val declaredLength = connection.contentLengthLong
+        if (declaredLength > maxBytes) return@runCatching null
+
+        val output = ByteArrayOutputStream(if (declaredLength > 0) declaredLength.toInt() else 64 * 1024)
+        connection.inputStream.use { input ->
+          val buffer = ByteArray(16 * 1024)
+          var total = 0
+          while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > maxBytes) return@runCatching null
+            output.write(buffer, 0, read)
+          }
+        }
+        return@runCatching decodeScaledBitmap(output.toByteArray())
+      } finally {
+        connection.disconnect()
       }
-
-      val bytes = output.toByteArray()
-      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-      BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-      if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-
-      var sampleSize = 1
-      while (bounds.outWidth / sampleSize > 1024 || bounds.outHeight / sampleSize > 1024) sampleSize *= 2
-      BitmapFactory.decodeByteArray(
-        bytes,
-        0,
-        bytes.size,
-        BitmapFactory.Options().apply {
-          inSampleSize = sampleSize
-          inPreferredConfig = Bitmap.Config.ARGB_8888
-        },
-      )
-    } finally {
-      connection.disconnect()
     }
+    null
   }.onFailure {
     Log.w(TAG, "load artwork failed: ${it.message}")
   }.getOrNull()
 
   private fun applyPlaybackState(state: String) {
+    if (destroyed) return
     val snapshot = registry.mediaSession.snapshot()
     val stateCode = when (state) {
       "playing" -> PlaybackStateCompat.STATE_PLAYING
       "paused" -> PlaybackStateCompat.STATE_PAUSED
       else -> PlaybackStateCompat.STATE_NONE
     }
+    val speed = if (stateCode == PlaybackStateCompat.STATE_PLAYING) {
+      snapshot.playbackRate.takeIf { it > 0f } ?: 1f
+    } else {
+      0f
+    }
+    if (stateCode == PlaybackStateCompat.STATE_PLAYING && !mediaSession.isActive) {
+      mediaSession.isActive = true
+    }
     mediaSession.setPlaybackState(
       PlaybackStateCompat.Builder()
         .setActions(supportedActions(snapshot.actions))
-        .setState(stateCode, snapshot.positionMs, snapshot.playbackRate)
+        .setState(stateCode, snapshot.positionMs, speed, SystemClock.elapsedRealtime())
         .build(),
     )
     if (state == "playing") ensureForeground()
   }
 
   private fun applyPosition(durationMs: Long, positionMs: Long, playbackRate: Float) {
-    if (durationMs != metadataDurationMs) {
+    if (destroyed) return
+    val durationChanged = durationMs > 0 && (
+      metadataDurationMs <= 0 || abs(durationMs - metadataDurationMs) >= DURATION_METADATA_DELTA_MS
+      )
+    if (durationChanged) {
       applyMetadata((registry.mediaSession as? com.anylisten.ports.media.MediaSessionPortImpl)?.metadataSnapshot())
     }
     val snapshot = registry.mediaSession.snapshot()
-    val stateCode = if (snapshot.isPlaying) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED
+    val stateCode = when (snapshot.playbackState) {
+      "playing" -> PlaybackStateCompat.STATE_PLAYING
+      "paused" -> PlaybackStateCompat.STATE_PAUSED
+      else -> PlaybackStateCompat.STATE_NONE
+    }
+    val speed = if (stateCode == PlaybackStateCompat.STATE_PLAYING) {
+      playbackRate.takeIf { it > 0f } ?: 1f
+    } else {
+      0f
+    }
     mediaSession.setPlaybackState(
       PlaybackStateCompat.Builder()
         .setActions(supportedActions(snapshot.actions))
-        .setState(stateCode, positionMs, playbackRate)
+        .setState(stateCode, positionMs, speed, SystemClock.elapsedRealtime())
         .build(),
     )
-    // 通知栏进度条（MediaStyle 用 PlaybackState 的 position 渲染）
-    refreshNotification()
+    if (durationChanged) {
+      refreshNotification()
+    }
   }
 
   /** `setActions` 传进来的数组决定通知栏显示哪些按钮（§9.1，不要写死） */
@@ -506,6 +729,18 @@ class PlaybackService : android.app.Service() {
     private const val CHANNEL_ID = "anylisten.playback"
     private const val NOTIFICATION_ID = 1001
     private const val SESSION_TAG = "AnyListenSession"
+    private const val ARTWORK_MAX_DIM = 512
+    private const val ARTWORK_CACHE_LIMIT = 6
+    private const val DURATION_METADATA_DELTA_MS = 1_000L
+
+    private const val KEY_UCAR_TITLE = "ucar.media.metadata.UCAR_TITLE"
+    private const val KEY_UCAR_ARTIST = "ucar.media.metadata.UCAR_ARTIST"
+    private const val KEY_UCAR_LYRICS_WHOLE = "ucar.media.metadata.LYRICS_WHOLE"
+    private const val KEY_UCAR_LYRICS_LINE = "ucar.media.metadata.LYRICS_LINE"
+    private const val KEY_UCAR_LYRICS_STATUS = "ucar.media.metadata.LYRICS_STATUS"
+    private const val KEY_UCAR_PLAY_MODE = "ucar.media.metadata.PLAY_MODE"
+    private const val ACTION_UCAR_PLAY_MODE = "ucar.media.action.PLAY_MODE"
+    private const val BUNDLE_UCAR_PLAY_MODE = "ucar.media.bundle.PLAY_MODE"
 
     const val ACTION_PREFIX = "com.anylisten.app.action."
 

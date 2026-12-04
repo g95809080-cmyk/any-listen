@@ -109,6 +109,10 @@ object AppGraph {
     runtime.enterBackground()
   }
 
+  fun hasActiveRuntime(): Boolean =
+    currentActivity?.get()?.let { !it.isFinishing && !it.isDestroyed } == true ||
+      backgroundRuntime?.webView != null
+
   /** 媒体控制进入桥之前先唤醒当前页面；与正常生命周期中的调用一样是幂等操作。 */
   fun keepPlaybackPageActive() {
     backgroundRuntime?.keepPageActive()
