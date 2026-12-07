@@ -91,6 +91,7 @@ const OVERRIDES = {
     'host/app/modules/worker/extensionService/vm/hostContext/apis/isolateContext.ts',
   'shared/app/modules/worker/extensionService/vm/hostContext/index':
     'host/app/modules/worker/extensionService/vm/hostContext/index.ts',
+  'web-server/src/app/modules/extension/clientTools': 'host/app/modules/extension/clientTools.ts',
   // —— view-main UI（Phase 5 触控改造）——
   // 只覆盖"结构必须变"的组件；样式类调整全部走 ui/mobile.less，不动上游文件
   // O-1：曲库歌曲列表（行高 72dp + 多选操作条）。其余覆盖项（ListItem / LyricPlayer /
@@ -202,6 +203,8 @@ const OVERRIDES = {
     'ui/overrides/components/material/fileExplorerModal/FileListModal.svelte',
   'view-main/src/components/material/fileExplorerModal/Save.svelte':
     'ui/overrides/components/material/fileExplorerModal/Save.svelte',
+  'view-main/src/components/material/fileExplorerModal/index':
+    'ui/overrides/components/material/fileExplorerModal/index.ts',
   // D-34：PopupBtn 同时用 click 与 mouseenter/mouseleave 控制弹层。触屏在 click 后仍会
   // 补发兼容 mouse 事件，合成 mouseleave 的 100ms 定时器会把刚打开的抽屉关掉
   // （真机实测可见 551ms 出现、651ms 消失）。只在按钮上启用 fine-pointer hover；
@@ -230,6 +233,7 @@ const OVERRIDES = {
   // `ReferenceError`，会让 core.worker 启动失败、UI 永久卡在 Loading。改成 fetch 静态资源。
   // 说明见 host/app/modules/extension/index.ts 的文件头。
   'web-server/src/app/modules/extension/index': 'host/app/modules/extension/index.ts',
+  'web-server/src/app/modules/music/local': 'host/app/modules/music/local.ts',
   // 提供一个只读 IPC：按歌曲查找已有 `music_url` 映射，供列表判断正式缓存文件是否存在。
   // 上游现有 `getMusicUrl` 在未命中时还会向音源取流，不能用于列表探测。
   'web-server/src/app/renderer/winMain/rendererEvent/music':
@@ -261,7 +265,6 @@ const RAW_TARGETS = {
   // 扩展模块的 `export *` 出口：让 host/app/modules/extension 能"只用上游的转发层、
   // 只替换 initExtension/restartExtensionHost"，不必把 60 多个导出抄一遍（见该文件注释）
   '@porting-uplink/web-server/app/modules/extension': 'web-server/src/app/modules/extension/index',
-  '@porting-uplink/extension-host-context': 'shared/app/modules/worker/extensionService/vm/hostContext/index',
   '@porting-uplink/proxy-server': 'shared/app/modules/proxyServer/index',
   // `@/shared/ipc/app` 的 `export *` 出口：让 `ui/overrides/shared/ipc/app/index.ts`
   // 只替换 showOpenDialog / showSaveDialog，其余转发函数全部沿用上游（同 extension 的作法）

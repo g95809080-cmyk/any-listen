@@ -7,8 +7,10 @@
   import FileListModal from '@ui/components/material/fileExplorerModal/FileListModal.svelte'
   import Input from '@/components/base/Input.svelte'
   import { showSimpleConfirmModal } from '@/components/apis/dialog'
+  import { showMessageBox } from '@ui/components/apis/dialog/messageBox'
   import { filterFileName } from '@/shared'
   import { showInputBox } from '@/components/apis/inputModal/inputBox'
+  import { CANCELED_ERROR_MSG } from '@any-listen/common/constants'
 
   let {
     onafterleave,
@@ -23,6 +25,7 @@
   let extension = $state('')
   let confirmText = $state<string | undefined>()
 
+  let key: string | undefined
   let currentDir = $state('')
   let list = $state.raw<File[]>([])
   let errorMessage = $state('')
@@ -43,7 +46,11 @@
           return i18n.t('file_explorer.folder_name_exists', { name })
         }
       },
+    }, key).catch((error: Error) => {
+      if (error.message !== CANCELED_ERROR_MSG) throw error
+      return ''
     })
+    if (!name) return
     const path = await createDir(currentDir, name)
     if (!path) return
     fileListModal?.gotoDir(currentDir, true)
@@ -63,10 +70,13 @@
         name = `${name}${extension}`
       }
       if (list.some((f) => f.isFile && f.name === name)) {
-        const confirm = await showSimpleConfirmModal(i18n.t('file_explorer.overwrite_confirm', { name }), {
-          cancelBtn: i18n.t('cancel_button_text'),
-          confirmBtn: i18n.t('confirm_button_text'),
-        })
+        const message = i18n.t('file_explorer.overwrite_confirm', { name })
+        const cancelBtn = i18n.t('cancel_button_text')
+        const confirmBtn = i18n.t('confirm_button_text')
+        const confirm = key === undefined
+          ? await showSimpleConfirmModal(message, { cancelBtn, confirmBtn })
+          : await showMessageBox('', key, { title: '', detail: message, buttons: [{ text: cancelBtn }, { text: confirmBtn }] })
+              .then((button) => button === 1, () => false)
         if (!confirm) return
       }
       onsubmit({ canceled: false, filePath: buildFilesPath(currentDir, [{ name }])[0] })
@@ -89,6 +99,7 @@
       fileName = ''
       extension = ''
     }
+    key = opts.key
     confirmText = opts.confirmText
     createDir = opts.onCreateDir
     selectFolder = opts.selectFolder || false

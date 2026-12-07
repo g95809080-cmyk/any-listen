@@ -11,8 +11,8 @@
 
 <p align="center">
   <img alt="Android 10+" src="https://img.shields.io/badge/Android-10%2B-3DDC84?logo=android&logoColor=white">
-  <a href="https://github.com/g95809080-cmyk/any-listen/releases/latest"><img alt="公开 Release" src="https://img.shields.io/badge/release-1.0.0--android.5-4F62D0"></a>
-  <a href="https://github.com/g95809080-cmyk/any-listen/actions/workflows/build-android.yml"><img alt="源码候选" src="https://img.shields.io/badge/candidate-1.0.0--android.5-3DDC84"></a>
+  <a href="https://github.com/g95809080-cmyk/any-listen/releases/latest"><img alt="公开 Release" src="https://img.shields.io/badge/release-1.0.0--android.6-4F62D0"></a>
+  <a href="https://github.com/g95809080-cmyk/any-listen/actions/workflows/build-android.yml"><img alt="源码候选" src="https://img.shields.io/badge/candidate-1.0.0--android.6-3DDC84"></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-AGPL--3.0%20%2B%20Additional%20Terms-6B7280"></a>
   <a href="https://github.com/g95809080-cmyk/any-listen/actions/workflows/build-android.yml"><img alt="Build Android APK" src="https://github.com/g95809080-cmyk/any-listen/actions/workflows/build-android.yml/badge.svg"></a>
 </p>
@@ -55,21 +55,21 @@ Any Listen 原本运行在桌面和 Web 服务端。本项目把同一套曲库�
 
 需要 **Android 10（API 29）或更新版本**，目标设备为 `arm64-v8a`。
 
-仓库不提交二进制文件。最新 [v1.0.0-android.5 Release](https://github.com/g95809080-cmyk/any-listen/releases/tag/v1.0.0-android.5) 是 2026-12-03 发布的本地真机验收包，新增整夹导入、歌曲多选导入和空白歌单创建，并保留主动缓存、熄屏后台切歌、媒体通知和音频输出设备切换处理。该 Release 包含：
+仓库不提交二进制文件。最新 [v1.0.0-android.6 Release](https://github.com/g95809080-cmyk/any-listen/releases/tag/v1.0.0-android.6) 是 2026-12-07 发布的真机验收包，合并上游 Any Listen 0.11.0-beta.1，同步播放器、歌词、曲库、在线资源和扩展引擎 1.5.0 兼容，并加入 CarWith 媒体会话滚动歌词、封面进度、播放模式和后台恢复。该 Release 包含：
 
-- `anylisten-android-1.0.0-android.5-debug.apk`
+- `anylisten-android-1.0.0-android.6-debug.apk`
 - `lx-api-source-loader-android_0.1.7-android.2.alix`
 - `BUILD-INFO.txt`
 - `SHA256SUMS.txt`
 
-公开的 `1.0.0-android.5` 发布包已完成 API 36 模拟器和 Xiaomi 2211133C / Android 16 真机验收。整夹导入会递归读取子文件夹；新建歌单后可以先保持空列表，再选择单曲、多选文件或导入整个文件夹。下表记录的是发布包指纹：
+公开的 `1.0.0-android.6` 发布包已完成 Xiaomi 2211133C / Android 16 真机覆盖安装、冷启动和曲库页面验收，原有 12 个歌单、设置和队列保持不变。审核会话对最终候选复审为 P0–P3 全 0；CarWith 实车联调仍待后续验证。下表记录的是发布包指纹：
 
 | 项 | 值 |
 |---|---|
-| 文件名 | `anylisten-android-1.0.0-android.5-debug.apk` |
-| 大小 | 20,109,246 B |
-| 构建时间 | 2026-12-03 17:15:03 +08:00 |
-| SHA-256 | `9D3DE48DDF3EEACCA627CDBA0B3FCA421487C71F80DF46EDB42D4A793FC9BEE8` |
+| 文件名 | `anylisten-android-1.0.0-android.6-debug.apk` |
+| 大小 | 20,148,471 B |
+| 构建时间 | 2026-12-07 09:58:39 +08:00 |
+| SHA-256 | `3B793336A16EFABCEBDFD5E6F17FC96647579FF26B00B535FA30A8C016A23444` |
 
 要获取后续构建，可以在 GitHub Actions 下载最新产物：
 
@@ -135,9 +135,9 @@ pnpm build
 git clone https://github.com/g95809080-cmyk/any-listen.git
 cd any-listen
 
-# 上游源码固定在 c8f40eab，必须放在仓库根目录的 source/
+# 手机部署候选基于 cbc6abc7，源码放在仓库根目录的 source/
 git clone https://github.com/any-listen/any-listen.git source
-git -C source checkout c8f40eab05021735b969e5991e6ec2f2c63e83b8
+git -C source checkout --detach cbc6abc7af5760d048f7107b459cb9bd14614aa5
 
 cd source
 pnpm install --frozen-lockfile --ignore-scripts
@@ -153,7 +153,7 @@ export ANDROID_HOME=/path/to/Android/Sdk   # Windows 使用 local.properties 或
 ./gradlew :app:assembleRelease -PrequireWeb=true -PskipWeb=true
 ```
 
-首次 `pnpm build:all` 通常需要十几分钟。`dist/` 是共享构建目录，不要同时运行两个 `build:all`。Windows 下把 `./gradlew` 换成 `gradlew.bat`。
+`pnpm build:all` 按 [`porting/upstream-commit.txt`](porting/upstream-commit.txt) 校验上游检出。`dist/` 是共享构建目录，请依次完成 JS 构建和 Gradle 打包。Windows 下把 `./gradlew` 换成 `gradlew.bat`。
 
 `source/` 已被 `.gitignore` 排除，不会提交进本仓库。它必须位于仓库根目录，和 `porting/` 并列；换位置会导致 Vite 覆写和构建脚本找不到上游。
 
@@ -184,11 +184,12 @@ Kotlin 宿主（文件系统 / HTTP / 媒体 / 通知 / 生命周期）
 
 ## 当前状态
 
-当前 `1.0.0-android.5` Debug 包已在 API 36 模拟器和 Xiaomi 2211133C / Android 16 真机完成覆盖安装验收，原有 12 个歌单、设置和队列保持不变。模拟器验证了空白歌单创建、父目录与子目录歌曲导入、文件多选、空目录提示、应用重启后歌曲保留和导入歌曲播放；真机确认新入口可见且版本升级到 `versionCode=5`。
+当前 `1.0.0-android.6` Debug 包已在 Xiaomi 2211133C / Android 16 真机完成覆盖安装、冷启动和曲库页面验收，原有 12 个歌单、设置和队列保持不变，版本升级到 `versionCode=6`。此前的 `android.5` 已在 API 36 模拟器验证空白歌单创建、父目录与子目录歌曲导入、文件多选、空目录提示、应用重启后歌曲保留和导入歌曲播放。
 
 当前边界：
 
-- 公开 Release 已更新为 `android.5`；`app-release.apk` 的 R8 产物仍未重建和真机验证。
+- 公开 Release 已更新为 `android.6`；`app-release.apk` 的 R8 产物仍未重建和真机验证。
+- CarWith 实车联调仍待验证：音源发现、先连车机再播放、切歌刷新和断开后续播。
 - Android 10–15、横屏、平板、折叠屏和外接指针尚未系统覆盖。
 - 在线专辑、歌手搜索仍缺少对应的扩展接口。
 - 文件选择依赖系统文件路径和所有文件访问权限。

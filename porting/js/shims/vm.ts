@@ -3,7 +3,7 @@
  *
  * 覆盖上游的 3 个调用点（源码零改动）：
  * - `extensionService/vm/index.ts`：`vm.createContext` / `vm.runInContext`
- * - `extensionService/vm/hostContext/index.ts`：`vm.createContext` + `vmContext.__ext_preload__(...)`
+ * - `extensionService/vm/hostContext/index.ts`：`onmessage` / `postmessage` 与定时器回调
  * - `extensionService/vm/hostContext/apis/isolateContext.ts`：多上下文 + `vm.runInContext`
  *
  * 关键设计取舍（详见 docs/phase2-architecture.md §3.2）：
@@ -21,11 +21,8 @@ import { Buffer } from '@porting/shims/buffer'
 export type VmPrimitive = string | number | boolean | null | undefined | Uint8Array
 
 const CONTEXT_TAG = Symbol.for('anylisten.vm.context')
-
-interface Marshal {
-  toHost(args: VmPrimitive[]): [string, unknown]
-  fromHost(tag: string, payload: unknown): VmPrimitive
-}
+const CALLBACK_PARAMETER = Symbol('vm.callbackParameter')
+const CALLBACK_TIMEOUT_MS = 5_000
 
 interface VmContextState {
   runtime: QuickJSRuntime
@@ -34,6 +31,7 @@ interface VmContextState {
   fromHost: QuickJSHandle
   globals: Map<string, QuickJSHandle>
   objects: Map<string, { handle: QuickJSHandle; proxy: object }>
+  callbacks: Set<QuickJSHandle>
   disposed: boolean
   timeoutDeadline: number
   executionDepth: number
@@ -52,6 +50,11 @@ export interface CreateContextOptions {
 export interface RunInContextOptions {
   filename?: string
   timeout?: number
+}
+
+/** Mark a host setter that owns one sandbox callback at the given argument index. */
+export function callbackRegistration<T extends (...args: never[]) => void>(fn: T, argument: number): T {
+  return Object.assign(fn, { [CALLBACK_PARAMETER]: argument })
 }
 
 const MARSHAL_SOURCE = String.raw`
@@ -233,8 +236,8 @@ function fixPendingJobContextPointer(runtime: QuickJSRuntime): void {
 function drainPendingJobs(state: VmContextState): void {
   if (state.disposed || state.drainingJobs || state.executionDepth > 0) return
   state.drainingJobs = true
-  const deadline = Date.now() + 5_000
-  state.runtime.setInterruptHandler(() => Date.now() > deadline)
+  const previousDeadline = state.timeoutDeadline
+  state.timeoutDeadline = Math.min(previousDeadline, performance.now() + CALLBACK_TIMEOUT_MS)
   try {
     const result = state.runtime.executePendingJobs(1_000)
     if (result.error) {
@@ -249,8 +252,22 @@ function drainPendingJobs(state: VmContextState): void {
       }, 0)
     }
   } finally {
-    state.runtime.setInterruptHandler(() => false)
+    state.timeoutDeadline = previousDeadline
     state.drainingJobs = false
+  }
+}
+
+function execute<T>(state: VmContextState, timeout: number, run: () => T): T {
+  if (state.disposed) throw new Error('vm: context has been disposed')
+  const previousDeadline = state.timeoutDeadline
+  if (timeout > 0) state.timeoutDeadline = Math.min(previousDeadline, performance.now() + timeout)
+  state.executionDepth += 1
+  try {
+    return run()
+  } finally {
+    state.timeoutDeadline = previousDeadline
+    state.executionDepth -= 1
+    drainPendingJobs(state)
   }
 }
 
@@ -289,6 +306,7 @@ function handleToJs(state: VmContextState, handle: QuickJSHandle): unknown {
     case 'y':
       return Buffer.from(String(payload), 'base64')
     case 'j':
+      if (payload === undefined) return undefined
       return JSON.parse(String(payload), (_key, value: unknown) => {
         if (value && typeof value === 'object' && Object.keys(value).length === 1 &&
             typeof (value as Record<string, unknown>).__anylisten_vm_bytes__ === 'string') {
@@ -332,8 +350,12 @@ function primitiveToSandbox(state: VmContextState, value: unknown): QuickJSHandl
     tag === 'u' || tag === 'n' ? context.newString(tag) : jsToHandle(context, tag as VmPrimitive),
     tag === 'u' || tag === 'n' ? context.null : jsToHandle(context, payload as VmPrimitive),
   ]
-  const result = context.callFunction(state.fromHost, context.undefined, args)
-  for (const arg of args) arg.dispose()
+  let result
+  try {
+    result = context.callFunction(state.fromHost, context.undefined, args)
+  } finally {
+    for (const arg of args) arg.dispose()
+  }
   if (!('value' in result)) {
     const err = result.error
     const message = dumpHandle(context, err)
@@ -343,37 +365,77 @@ function primitiveToSandbox(state: VmContextState, value: unknown): QuickJSHandl
   return result.value
 }
 
-function hostFunction(state: VmContextState, name: string, fn: (...args: unknown[]) => unknown): QuickJSHandle {
+function invokeCallback(state: VmContextState, fn: QuickJSHandle, args: unknown[], name: string): unknown {
+  if (state.disposed || !fn.alive) return undefined
+  // The callback can be replaced while it is executing.
+  const active = fn.dup()
+  try {
+    return callSandbox(state, active, state.context.undefined, args, name)
+  } finally {
+    active.dispose()
+  }
+}
+
+function hostFunction(
+  state: VmContextState,
+  name: string,
+  fn: (...args: unknown[]) => unknown,
+  callbackParameter?: number,
+): QuickJSHandle {
   const { context } = state
+  let registered: QuickJSHandle | undefined
   return context.newFunction(name, (...argHandles) => {
-    const args = argHandles.map((handle) => handleToJs(state, handle))
+    let candidate: QuickJSHandle | undefined
     try {
+      if (callbackParameter !== undefined) {
+        const handle = argHandles[callbackParameter]
+        if (!handle || context.typeof(handle) !== 'function') throw new TypeError(`${name} requires a callback`)
+        candidate = handle.dup()
+      }
+      const callback = candidate
+      const args = argHandles.map((handle, index) => (callback && index === callbackParameter)
+        ? (...values: unknown[]) => invokeCallback(state, callback, values, name)
+        : handleToJs(state, handle))
       const output = fn(...args)
+      if (candidate) {
+        if (registered) {
+          state.callbacks.delete(registered)
+          registered.dispose()
+        }
+        registered = candidate
+        state.callbacks.add(candidate)
+        candidate = undefined
+      }
       return output === undefined ? undefined : primitiveToSandbox(state, output)
     } catch (err) {
       const error = err instanceof Error ? err : new Error(String(err))
+      if (callbackParameter !== undefined) throw error
       return context.newString(`__host_error__:${error.name}:${error.message}`)
+    } finally {
+      candidate?.dispose()
     }
   })
 }
 
 function callSandbox(state: VmContextState, fn: QuickJSHandle, receiver: QuickJSHandle, args: unknown[], name: string): unknown {
-  const handles: QuickJSHandle[] = []
-  state.executionDepth += 1
-  try {
-    for (const arg of args) handles.push(primitiveToSandbox(state, arg))
-    const result = state.context.callFunction(fn, receiver, handles)
-    if (!('value' in result)) {
-      const message = dumpHandle(state.context, result.error)
-      result.error.dispose()
-      throw new Error(`vm: ${name}() failed: ${JSON.stringify(message)}`)
+  return execute(state, CALLBACK_TIMEOUT_MS, () => {
+    const handles: QuickJSHandle[] = []
+    try {
+      for (const arg of args) handles.push(primitiveToSandbox(state, arg))
+      const result = state.context.callFunction(fn, receiver, handles)
+      if (!('value' in result)) {
+        try {
+          const message = dumpHandle(state.context, result.error)
+          throw new Error(`vm: ${name}() failed: ${JSON.stringify(message)}`)
+        } finally {
+          result.error.dispose()
+        }
+      }
+      try { return handleToJs(state, result.value) } finally { result.value.dispose() }
+    } finally {
+      for (const handle of handles) handle.dispose()
     }
-    try { return handleToJs(state, result.value) } finally { result.value.dispose() }
-  } finally {
-    for (const handle of handles) handle.dispose()
-    state.executionDepth -= 1
-    drainPendingJobs(state)
-  }
+  })
 }
 
 function sandboxObject(state: VmContextState, object: QuickJSHandle): object {
@@ -393,6 +455,46 @@ function sandboxObject(state: VmContextState, object: QuickJSHandle): object {
       }
     },
   })
+}
+
+function hasSandboxFunction(value: unknown, depth = 0): boolean {
+  if (typeof value === 'function') return true
+  if (!value || typeof value !== 'object' || depth > 8) return false
+  if (Array.isArray(value) || value instanceof Uint8Array) return false
+  return Object.values(value as Record<string, unknown>).some((item) => hasSandboxFunction(item, depth + 1))
+}
+
+function sandboxValueToHandle(
+  state: VmContextState,
+  value: unknown,
+  name: string,
+  receiver?: Record<string, unknown>,
+  depth = 0
+): QuickJSHandle {
+  if (typeof value === 'function') {
+    const callbackParameter = (value as { [CALLBACK_PARAMETER]?: number })[CALLBACK_PARAMETER]
+    return hostFunction(state, name, (receiver ? value.bind(receiver) : value) as (...args: unknown[]) => unknown, callbackParameter)
+  }
+  if (
+    value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    !(value instanceof Uint8Array) &&
+    hasSandboxFunction(value, depth)
+  ) {
+    const handle = state.context.newObject()
+    try {
+      for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+        const child = sandboxValueToHandle(state, item, key, value as Record<string, unknown>, depth + 1)
+        try { state.context.setProp(handle, key, child) } finally { child.dispose() }
+      }
+      return handle
+    } catch (error) {
+      handle.dispose()
+      throw error
+    }
+  }
+  return primitiveToSandbox(state, value)
 }
 
 export function createContext(sandbox: Record<string, unknown> = {}, options: CreateContextOptions = {}): VmContext {
@@ -416,43 +518,31 @@ export function createContext(sandbox: Record<string, unknown> = {}, options: Cr
     fromHost,
     globals: new Map(),
     objects: new Map(),
+    callbacks: new Set(),
     disposed: false,
-    timeoutDeadline: 0,
+    timeoutDeadline: Infinity,
     executionDepth: 0,
     drainingJobs: false,
     jobTimer: null,
   }
 
-  for (const [name, value] of Object.entries(sandbox)) {
-    if (typeof value === 'function') {
-      const fn = hostFunction(state, name, value as (...args: unknown[]) => unknown)
-      context.setProp(context.global, name, fn)
-      fn.dispose()
-      continue
+  runtime.setInterruptHandler(() => performance.now() >= state.timeoutDeadline)
+  try {
+    for (const [name, value] of Object.entries(sandbox)) {
+      const handle = sandboxValueToHandle(state, value, name, sandbox)
+      try { context.setProp(context.global, name, handle) } finally { handle.dispose() }
     }
-    let handle: QuickJSHandle
-    if (value && typeof value === 'object' && Object.values(value).some((item) => typeof item === 'function')) {
-      handle = context.newObject()
-      for (const [key, item] of Object.entries(value)) {
-        const child = typeof item === 'function'
-          ? hostFunction(state, key, item.bind(value) as (...args: unknown[]) => unknown)
-          : primitiveToSandbox(state, item)
-        context.setProp(handle, key, child)
-        child.dispose()
-      }
-    } else handle = primitiveToSandbox(state, value)
-    context.setProp(context.global, name, handle)
-    handle.dispose()
-  }
 
-  if (options.codeGeneration?.strings === false) {
-    // QuickJS 编译期仍支持 eval；这里做 API 级禁用（与 node:vm 的限制同级别，非硬隔离）
-    const result = context.evalCode(
-      'globalThis.eval = function(){ throw new Error("Code generation from strings is disallowed") };' +
-        'globalThis.Function = function(){ throw new Error("Code generation from strings is disallowed") };'
-    )
-    if (result.error) result.error.dispose()
-    else result.value.dispose()
+    if (options.codeGeneration?.strings === false) {
+      // QuickJS 编译期仍支持 eval；这里做 API 级禁用（与 node:vm 的限制同级别，非硬隔离）
+      context.unwrapResult(context.evalCode(
+        'globalThis.eval = function(){ throw new Error("Code generation from strings is disallowed") };' +
+          'globalThis.Function = function(){ throw new Error("Code generation from strings is disallowed") };'
+      )).dispose()
+    }
+  } catch (error) {
+    disposeContextState(state)
+    throw error
   }
 
   const proxy = new Proxy(
@@ -461,11 +551,11 @@ export function createContext(sandbox: Record<string, unknown> = {}, options: Cr
       get(_target, prop, receiver) {
         if (prop === CONTEXT_TAG) return state
         if (typeof prop !== 'string') return Reflect.get(_target, prop, receiver)
+        if (state.disposed) return undefined
         const object = state.objects.get(prop)
         if (object) return object.proxy
         const cached = state.globals.get(prop)
         if (cached) {
-          if (state.disposed) return undefined
           return (...args: unknown[]) => callSandbox(state, cached, state.context.undefined, args, prop)
         }
         const handle = state.context.getProp(state.context.global, prop)
@@ -497,33 +587,21 @@ export function createContext(sandbox: Record<string, unknown> = {}, options: Cr
 
 export function runInContext(code: string, context: VmContext, options: RunInContextOptions = {}): unknown {
   const state = stateOf(context)
-  state.executionDepth += 1
-  const timeout = options.timeout ?? 0
-  if (timeout > 0) {
-    state.timeoutDeadline = Date.now() + timeout
-    state.runtime.setInterruptHandler(() => Date.now() > state.timeoutDeadline)
-  } else {
-    state.runtime.setInterruptHandler(() => false)
-  }
-  try {
+  return execute(state, options.timeout ?? 0, () => {
     const result = state.context.evalCode(code, options.filename ?? 'eval.js')
     if (result.error) {
-      const dumped = dumpHandle(state.context, result.error) as { message?: string; stack?: string; name?: string } | string
-      result.error.dispose()
-      const message = typeof dumped === 'string' ? dumped : (dumped.message ?? 'quickjs error')
-      const error = new Error(message)
-      error.name = typeof dumped === 'string' ? 'Error' : (dumped.name ?? 'Error')
-      if (typeof dumped !== 'string' && dumped.stack) error.stack = dumped.stack
-      throw error
+      try {
+        const dumped = dumpHandle(state.context, result.error) as { message?: string; stack?: string; name?: string } | string | null
+        const error = new Error(typeof dumped === 'string' ? dumped : (dumped?.message ?? 'quickjs error'))
+        if (typeof dumped !== 'string' && dumped?.name) error.name = dumped.name
+        if (typeof dumped !== 'string' && dumped?.stack) error.stack = dumped.stack
+        throw error
+      } finally {
+        result.error.dispose()
+      }
     }
-    const value = dumpHandle(state.context, result.value)
-    result.value.dispose()
-    return value
-  } finally {
-    state.runtime.setInterruptHandler(() => false)
-    state.executionDepth -= 1
-    drainPendingJobs(state)
-  }
+    try { return dumpHandle(state.context, result.value) } finally { result.value.dispose() }
+  })
 }
 
 export function isContext(value: unknown): value is VmContext {
@@ -532,13 +610,19 @@ export function isContext(value: unknown): value is VmContext {
 
 export function destroyContext(context: VmContext): void {
   const state = (context as unknown as Record<symbol, VmContextState | undefined>)[CONTEXT_TAG]
-  if (!state || state.disposed) return
+  if (state) disposeContextState(state)
+}
+
+function disposeContextState(state: VmContextState): void {
+  if (state.disposed) return
   state.disposed = true
   if (state.jobTimer) clearTimeout(state.jobTimer)
   for (const handle of state.globals.values()) handle.dispose()
   state.globals.clear()
   for (const object of state.objects.values()) object.handle.dispose()
   state.objects.clear()
+  for (const callback of state.callbacks) callback.dispose()
+  state.callbacks.clear()
   state.toHost.dispose()
   state.fromHost.dispose()
   state.context.dispose()

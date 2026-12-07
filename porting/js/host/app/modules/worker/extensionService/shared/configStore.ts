@@ -30,7 +30,7 @@ const getStore = (extension: AnyListen.Extension.Extension): Store => {
     store = new Store(getConfigPath(extension), false, true)
   } catch (err) {
     extensionEvent.error(`init config store error: ${(err as Error).stack ?? (err as Error).message}`)
-    store = new Store(extension.dataDirectory, true, true)
+    store = new Store(getConfigPath(extension), true, true)
   }
   stores.set(extension.id, store)
   return store

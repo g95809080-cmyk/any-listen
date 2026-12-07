@@ -90,6 +90,8 @@ class PlaybackService : android.app.Service() {
   private val artworkScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private var artworkJob: Job? = null
 
+  override fun onBind(intent: Intent?): IBinder? = null
+
   private fun runOnMain(block: () -> Unit) {
     if (destroyed) return
     if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -170,18 +172,12 @@ class PlaybackService : android.app.Service() {
     }
   }
 
-  override fun onBind(intent: Intent?): IBinder? = null
-
   override fun onCreate() {
     super.onCreate()
     destroyed = false
     registry = AppGraph.registry
     createChannel()
-    mediaSession = MediaSessionCompat(this, SESSION_TAG).apply {
-      setFlags(
-        MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS or
-          MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS,
-      )
+    mediaSession = PlaybackSessionRegistry.acquire(this).apply {
       setSessionActivity(contentIntent())
       setMediaButtonReceiver(
         MediaButtonReceiver.buildMediaButtonPendingIntent(
@@ -192,8 +188,8 @@ class PlaybackService : android.app.Service() {
       setCallback(createSessionCallback())
       isActive = true
     }
-    registry.mediaSession.attachSink(sessionSink)
     AppGraph.playbackService = this
+    registry.mediaSession.attachSink(sessionSink)
     AppGraph.bindNotification(AppNotificationPort(this, registry))
     Log.i(TAG, "PlaybackService created")
   }
@@ -247,8 +243,15 @@ class PlaybackService : android.app.Service() {
       getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
     }.onFailure { Log.w(TAG, "notification cleanup failed: ${it.message}") }
     runCatching { registry.mediaSession.attachSink(null) }
-    runCatching { mediaSession.isActive = false; mediaSession.release() }
     if (AppGraph.playbackService === this) AppGraph.playbackService = null
+    runCatching {
+      mediaSession.isActive = false
+      mediaSession.setCallback(null)
+      mediaSession.setMetadata(null)
+      mediaSession.setPlaybackState(null)
+      PlaybackSessionRegistry.onBrowserContentChanged?.invoke()
+    }.onFailure { Log.w(TAG, "media session cleanup failed: ${it.message}") }
+    PlaybackSessionRegistry.release(mediaSession)
     AppGraph.bindNotification(null)
     AppGraph.releaseBackgroundRuntime()
     super.onDestroy()
@@ -256,10 +259,27 @@ class PlaybackService : android.app.Service() {
 
   // ---------------------------------------------------------------- media session
 
+  fun browserMetadata(): MediaMetadataSnapshot? = currentMetadata
+
+  fun browserArtwork(): Bitmap? {
+    val artwork = currentArtwork?.takeUnless { it.isRecycled } ?: return null
+    val maxSide = max(artwork.width, artwork.height)
+    if (maxSide <= BROWSER_ARTWORK_MAX_DIM) return artwork
+    return Bitmap.createScaledBitmap(
+      artwork,
+      (artwork.width * BROWSER_ARTWORK_MAX_DIM / maxSide).coerceAtLeast(1),
+      (artwork.height * BROWSER_ARTWORK_MAX_DIM / maxSide).coerceAtLeast(1),
+      true,
+    )
+  }
+
   private fun createSessionCallback() = object : MediaSessionCompat.Callback() {
     override fun onPlay() = control(MediaAction.PLAY)
     override fun onPause() = control(MediaAction.PAUSE)
     override fun onStop() = control(MediaAction.STOP)
+    override fun onPlayFromMediaId(mediaId: String?, extras: Bundle?) {
+      if (mediaId != null && mediaId == currentMetadata?.sessionMediaId) control(MediaAction.PLAY)
+    }
     override fun onSkipToNext() = control(MediaAction.NEXT_TRACK)
     override fun onSkipToPrevious() = control(MediaAction.PREVIOUS_TRACK)
     override fun onSeekTo(pos: Long) = control(MediaAction.SEEK_TO, pos.toDouble())
@@ -308,6 +328,7 @@ class PlaybackService : android.app.Service() {
 
   private fun applyMetadata(metadata: MediaMetadataSnapshot?) {
     if (destroyed) return
+    val browserChanged = currentMetadata != metadata
     currentMetadata = metadata
     if (metadata == null) {
       artworkJob?.cancel()
@@ -316,6 +337,7 @@ class PlaybackService : android.app.Service() {
       artworkFailed = false
       metadataDurationMs = -1
       mediaSession.setMetadata(null)
+      if (browserChanged) PlaybackSessionRegistry.onBrowserContentChanged?.invoke()
       return
     }
 
@@ -334,14 +356,11 @@ class PlaybackService : android.app.Service() {
     }
 
     val durationMs = registry.mediaSession.snapshot().durationMs
-    val stableMediaId = metadata.mediaId.ifBlank {
-      listOf(metadata.title, metadata.artist, metadata.album).joinToString("|")
-    }
     val artwork = currentArtwork?.takeUnless { it.isRecycled }
       ?: if (artworkUrl == null || artworkFailed) getFallbackArtwork() else null
 
     val builder = MediaMetadataCompat.Builder()
-      .putString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID, stableMediaId)
+      .putString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID, metadata.sessionMediaId)
       .putString(MediaMetadataCompat.METADATA_KEY_TITLE, metadata.title)
       .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, metadata.artist)
       .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, metadata.album)
@@ -366,6 +385,7 @@ class PlaybackService : android.app.Service() {
     }
     mediaSession.setMetadata(builder.build())
     metadataDurationMs = durationMs
+    if (browserChanged) PlaybackSessionRegistry.onBrowserContentChanged?.invoke()
   }
 
   private fun loadArtwork(url: String?) {
@@ -385,6 +405,7 @@ class PlaybackService : android.app.Service() {
           artworkFailed = true
         }
         applyMetadata(currentMetadata)
+        if (bitmap != null) PlaybackSessionRegistry.onBrowserContentChanged?.invoke()
         refreshNotification()
       }
     }
@@ -548,7 +569,8 @@ class PlaybackService : android.app.Service() {
 
   /** `setActions` 传进来的数组决定通知栏显示哪些按钮（§9.1，不要写死） */
   private fun supportedActions(actions: Set<MediaAction>): Long {
-    var result = PlaybackStateCompat.ACTION_PLAY_PAUSE or PlaybackStateCompat.ACTION_STOP
+    var result = PlaybackStateCompat.ACTION_PLAY_PAUSE or PlaybackStateCompat.ACTION_STOP or
+      PlaybackStateCompat.ACTION_PLAY_FROM_MEDIA_ID
     if (MediaAction.PLAY in actions) result = result or PlaybackStateCompat.ACTION_PLAY
     if (MediaAction.PAUSE in actions) result = result or PlaybackStateCompat.ACTION_PAUSE
     if (MediaAction.NEXT_TRACK in actions) result = result or PlaybackStateCompat.ACTION_SKIP_TO_NEXT
@@ -728,8 +750,8 @@ class PlaybackService : android.app.Service() {
     private const val TAG = "AnyListen/Playback"
     private const val CHANNEL_ID = "anylisten.playback"
     private const val NOTIFICATION_ID = 1001
-    private const val SESSION_TAG = "AnyListenSession"
     private const val ARTWORK_MAX_DIM = 512
+    private const val BROWSER_ARTWORK_MAX_DIM = 128
     private const val ARTWORK_CACHE_LIMIT = 6
     private const val DURATION_METADATA_DELTA_MS = 1_000L
 

@@ -14,6 +14,8 @@ import { defineConfig } from 'vite'
 import baseConfig from '../vite.config.mjs'
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
+const PORTING_NODE_MODULES = new Set(['node:vm', 'node:fs', 'node:fs/promises', 'node:path'])
+const SMOKE_ENTRY = path.join(ROOT, 'scripts/smoke-entry.ts')
 
 export default defineConfig({
   ...baseConfig,
@@ -33,14 +35,17 @@ export default defineConfig({
     reportCompressedSize: false,
     ssr: true,
     rollupOptions: {
-      input: { smoke: path.join(ROOT, 'scripts/smoke-entry.ts') },
+      input: { smoke: SMOKE_ENTRY },
       output: {
         format: 'es',
         entryFileNames: '[name].mjs',
         inlineDynamicImports: true,
       },
-      // Node 内置模块交给运行时；shims 里的 `node:*` 已被插件换成纯 JS 实现
-      external: [/^node:/],
+      // 保留测试入口的 Node 参考实现；扩展宿主和元数据入口使用生产环境的 VM 与文件桥。
+      external(id, importer) {
+        if (!id.startsWith('node:')) return false
+        return !PORTING_NODE_MODULES.has(id) || importer?.replace(/\\/g, '/').endsWith('/scripts/smoke-entry.ts') === true
+      },
     },
   },
 })

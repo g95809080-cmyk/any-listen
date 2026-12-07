@@ -166,13 +166,11 @@ PowerShell 同参数：`./scripts/deploy.ps1 [-Build] [-Clear] [-Loose] [-NoLog]
 - **`--build` 是安全的路径**：它让**同一次** Gradle 调用里先跑完 `pnpm build:all`、再 `syncWebAssets`，
   天然不会踩到并发构建的坑（这也是当前 fullstack 还在改 UI 时推荐的装机方式）。
 
-> 当前设备状态：`1.0.0-android.4` Debug 候选已覆盖安装到 API 36 模拟器和
-> Xiaomi 2211133C / Android 16 真机。
-> 模拟器完成首屏、在线搜索与播放、Range 取流、主动单曲缓存、双并发歌单队列、
-> 断网冷启动、后台与熄屏自动切歌、熄屏媒体上一首/下一首、通知和媒体控制验收。
-> 真机完成后台与熄屏自动切歌、熄屏媒体上一首/下一首、通知封面、回前台不重复切歌验收；
-> 由于旧 `android.3` 使用另一把 Debug 证书，升级时先备份 `files/app` 与 `shared_prefs`，
-> 再卸载替换并恢复，原有 12 个歌单和设置均保留。
+> 当前设备状态：`1.0.0-android.6` Debug 候选已覆盖安装到 Xiaomi 2211133C / Android 16 真机，
+> 原有 12 个歌单和设置保留，冷启动、曲库页面和启动日志检查通过。
+> 历史 `android.4` 候选在 API 36 模拟器完成首屏、在线搜索与播放、Range 取流、主动单曲缓存、
+> 双并发歌单队列、断网冷启动、后台与熄屏自动切歌、熄屏媒体上一首/下一首、通知和媒体控制验收；
+> 同一真机完成后台与熄屏自动切歌、熄屏媒体上一首/下一首、通知封面、回前台不重复切歌验收。
 > `app-release.apk` 尚未随本轮重建。
 
 ### ⚠️ 不要和 `pnpm build:all` 并发构建
@@ -293,15 +291,13 @@ cd ../android && ./gradlew :app:assembleDebug -PrequireWeb=true
 每次 `pnpm build:all` 都追加一整套新 hash 产物，而 `index.html` 只引用最新那套 —— 旧的 `index-*.js` / `main.*.js`
 全是死文件。实测连续构建两次后 `dist` 堆到 188 文件、APK 从 17 MB 涨到 20 MB 以上。
 
-`syncWebAssets` 结尾会打印体积体检，出现下面这行就说明 `dist` 不干净：
+`syncWebAssets` 会按文件内容统计重复组数和 APK 压缩前的重复数据量，并列出文件路径。
 
 ```
-[webassets] 19 duplicate artifact groups (same content, different hash), ~4.0 MB wasted
+[webassets] duplicate artifact groups with identical content (count=1), ~1.0 MB of duplicate data before APK compression (e.g. assets/a.js / assets/b.js).
 ```
 
-> 注意这 4 MB 里有一部分**不是**历史残留：`vite` 的每个 Web Worker 都是独立 rollup 构建，主图和 worker 图会各自 emit
-> 一份内容相同的共享 chunk（`core-*`/`index-*`/各 parser）。这是 Vite 的正常行为，只能靠 JS 侧做「同内容去重 + 引用改写」解决，
-> 原生侧不改写 hash 引用（改了必然 404）。
+Vite 的主入口和 Web Worker 分别构建，有时会各自产生相同的共享分块。排查 APK 体积时，可根据路径检查分块的引用关系和 `dist` 里的历史产物。
 
 ### `dist` 根被拍平进 assets —— 不要把临时目录放进去
 
@@ -528,7 +524,7 @@ window.__anylisten_bridge_recv__(frameJson)   // 名字是硬约定，改了收�
 
 ## 7. 已知限制
 
-1. **覆盖范围仍有限**。当前 `android.4` Debug 候选已在 API 36 模拟器和 Xiaomi 2211133C / Android 16 真机完成主要路径和熄屏媒体任务验收。Android 10–15、横屏、平板、折叠屏、外接指针和长时间厂商省电策略尚未系统覆盖。`app-release.apk` 的 R8 产物也未随本轮重建。
+1. **覆盖范围仍有限**。当前 `android.6` Debug 候选已在 Xiaomi 2211133C / Android 16 真机完成覆盖安装、冷启动和曲库页面验收；API 36 模拟器和熄屏媒体任务的历史证据来自 `android.4`。CarWith 实车联调、Android 10–15、横屏、平板、折叠屏、外接指针和长时间厂商省电策略尚未系统覆盖。`app-release.apk` 的 R8 产物也未随本轮重建。
 2. **媒体栈选 `MediaSessionCompat` 而非 Media3**。Media3 `MediaSession` 必须绑定 `Player`，用 `SimpleBasePlayer` 伪装时单 item playlist 会导致通知栏「上一首/下一首」按钮不出现；而实际播放器是 Web Audio，没有 ExoPlayer 实例可绑。`MediaSessionCompat` 可以只声明 actions 不绑 player，正好匹配本架构。
 3. **`saveDocument` 已改成原生自写闭合，但仍有一个分支要调用方配合**。
    `DocumentPicker.saveDocument(suggestName, mime, source: SaveSource?)` 现在接收 `Bytes(ByteArray)` 或 `File(path)`，
@@ -556,7 +552,7 @@ window.__anylisten_bridge_recv__(frameJson)   // 名字是硬约定，改了收�
    附带教训：`syncWebAssets` 把 `dist` 根**拍平**拷贝，JS 侧曾把旧产物改名成 `dist/spa.old.<ts>`，
    26 MB 垃圾进了 APK。现已按 `**/*.old.*`、`.trash/**` 挡住，并在构建日志里告警 `dist` 根的异常条目（见 §2）。
 8. **APK 里有约 4 MB 的 worker 重复 chunk**。`vite` 的每个 Web Worker 都是独立 rollup 构建，主图与 worker 图会各自 emit 一份内容相同的共享 chunk（`core-*`/`index-*`/各 parser）。Vite 正常行为，要瘦身得 JS 侧做「同内容去重 + 引用改写」；原生侧不改 hash 引用（改了必然 404）。
-9. **`backgroundAudio` 能力标记仍为 `"unverified"`**。`android.4` 已在 API 36 模拟器和 Xiaomi Android 16 真机验证后台、熄屏自动切歌和熄屏媒体上一首/下一首；各厂商长时间省电策略仍未覆盖，因此不把标记提前改成 `true`。
+9. **`backgroundAudio` 能力标记仍为 `"unverified"`**。历史 `android.4` 已在 API 36 模拟器和 Xiaomi Android 16 真机验证后台、熄屏自动切歌和熄屏媒体上一首/下一首；`android.6` 已通过真机冷启动和曲库检查，但各厂商长时间省电策略仍未覆盖，因此不把标记提前改成 `true`。
 10. **`listTree` 大目录性能未压测**。已按「原生递归 + 500 条一批 + 逐批可取消」实现（1 万首歌不再 2 万次往返），但真实曲库规模下的耗时与内存占用尚无基准数据。
 11. **明文流量按扩展实际域名精确放行**。`usesCleartextTraffic="true"` 已删除，默认只放行
     `127.0.0.1` / `localhost` 和 `Online Metadata 0.4.8` 实际使用的 34 个主机名；其余域名一律禁明文
@@ -602,7 +598,7 @@ window.__anylisten_bridge_recv__(frameJson)   // 名字是硬约定，改了收�
 | 前端白屏但 APK 能装 | 先看 `assets/web/spa/index.html` 是否存在；再看 logcat 里 `LocalHttpServer` 是否 17930 绑定成功、token 是否注入 |
 | 装机停在 `Loading...`，日志 `core worker 崩溃 undefined undefined` | **产物代次错配**：`main.js` 引用的 worker 不在包里（`new Worker()` 404 时 `event.message` 是 `undefined`，所以日志不会说 404）。现在 `syncWebAssets` 的引用一致性校验会直接让构建失败并列出缺失文件；重新 `pnpm -C porting/js build:all` 跑完再打包（见 §2） |
 | APK 只有 1 MB 左右 | 打的是占位 SPA 包：`dist/spa` 在构建时不存在。用 `-PrequireWeb=true` 重新构建 |
-| APK 比预期大好几 MB | `porting/js/dist` 里堆了历史产物，加 `-PcleanJsDist=true` 重建。构建日志里那行 `duplicate artifact groups` 会告诉你冗余多少 |
+| APK 比预期大好几 MB | 看 `duplicate artifact groups` 日志里的压缩前重复数据量和示例路径。发现 `dist` 有历史产物时，可加 `-PcleanJsDist=true` 重建 |
 | `Unable to delete directory ... New files were found` | 不要在 `Exec` 任务的 `doFirst` 里 `delete()` dist（会和文件监听/并行任务抢句柄）。本工程用独立的 `cleanJsDist` Delete 任务 + `dependsOn` |
 | 构建日志里中文变 `������` | Windows 控制台 GBK 与 Gradle 的 UTF-8 输出不匹配。构建脚本的 `logger` 消息统一用英文（见 §7.12），不影响功能 |
 | 长按没反应 | 检查是否有人加了 `setOnLongClickListener` 或把 `isLongClickable` 设成 `false`（见 §5） |

@@ -51,12 +51,12 @@ any-listen-android/            ← 本仓库（git clone 得到的目录）
 ```bash
 cd <仓库根>
 git clone https://github.com/any-listen/any-listen.git source
-git -C source checkout c8f40eab05021735b969e5991e6ec2f2c63e83b8
+git -C source checkout --detach cbc6abc7af5760d048f7107b459cb9bd14614aa5
 ```
 
-`c8f40eab` 是 `0.10.1-beta.2`（desktop）/ `0.12.1-beta.2`（web-server）的发布提交。
-**不要**用 `dev` 分支 HEAD 代替 —— 上游任何接口变动都会让覆写表失效（`OVERRIDES` 的 key
-是相对 `source/packages` 的路径）。
+`cbc6abc7` 对应 desktop `0.11.0-beta.1` 和 web-server `0.13.0-beta.1`。CI 和本地 JS 构建都以
+[`porting/upstream-commit.txt`](../porting/upstream-commit.txt) 为准。首次升级后请完整运行 `pnpm build:all`，
+刷新 SPA 与扩展预载脚本。`-PrequireWeb=true` 会核对两份产物的上游提交。
 
 ### 步骤 1 · 装上游依赖（**最容易漏的一步**）
 
@@ -246,12 +246,19 @@ grep -rhoE "assets/emscripten-module-[A-Za-z0-9_-]+\.wasm" dist | sort -u
    不调用会扫描旧 `.trash/` 的清理脚本。每次把 `$qaStageName` 改成尚不存在的目录名：
 
    ```powershell
-   $qaStageName = 'qa-build-js-timeout-status-20261105'
+   $qaStageName = 'qa-build-js-current'
    cd porting/js
    $qaStageRoot = Join-Path (Resolve-Path '../../artifacts').Path $qaStageName
+   node scripts/check-upstream.mjs
+   if ($LASTEXITCODE -ne 0) { throw '上游检出校验失败' }
    node ./node_modules/vite/bin/vite.js build --outDir (Join-Path $qaStageRoot 'spa')
+   if ($LASTEXITCODE -ne 0) { throw 'SPA 构建失败' }
    node ./node_modules/vite/bin/vite.js build --config vite.extension-preload.config.mjs --outDir (Join-Path $qaStageRoot 'extension-preload')
+   if ($LASTEXITCODE -ne 0) { throw '扩展预载脚本构建失败' }
    node scripts/shrink-assets.mjs "--spa-dir=../../artifacts/$qaStageName/spa"
+   if ($LASTEXITCODE -ne 0) { throw '前端产物处理失败' }
+   node scripts/check-upstream.mjs spa (Join-Path $qaStageRoot 'spa')
+   node scripts/check-upstream.mjs extension-preload (Join-Path $qaStageRoot 'extension-preload')
    node scripts/smoke.mjs "--dist=../../artifacts/$qaStageName"
    cd ../android
    .\gradlew.bat :app:assembleDebug -PskipWeb=true "-PjsDistDir=../../artifacts/$qaStageName" -PrequireWeb=true
@@ -260,5 +267,5 @@ grep -rhoE "assets/emscripten-module-[A-Za-z0-9_-]+\.wasm" dist | sort -u
 
    两次 Vite 构建的 `root` 不同，`--outDir` 必须使用绝对路径，否则扩展预加载文件会写入上游源码树。
 
-   当前包使用的目录是 `artifacts/qa-build-js-timeout-status-20261105`。指定 `jsDistDir` 时必须同时
-   指定 `-PskipWeb=true`；默认不带 `--dist` 的检查仍然针对旧的 `porting/js/dist`。
+   既有构建记录使用 `artifacts/qa-build-js-timeout-status-20261105`。指定 `jsDistDir` 时必须同时
+   指定 `-PskipWeb=true`。没有指定 `--dist` 时，检查读取 `porting/js/dist`。

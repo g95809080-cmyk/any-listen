@@ -43,7 +43,7 @@ export default class Store {
       store = this.readStore()
     }
 
-    if (typeof store != 'object' || store === null) {
+    if (typeof store != 'object' || store === null || Array.isArray(store)) {
       if (clearInvalidConfig) store = {}
       else throw new Error(`parse data error: ${String(store)}`)
     }

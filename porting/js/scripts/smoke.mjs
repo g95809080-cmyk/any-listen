@@ -160,7 +160,7 @@ if (existsSync(preloadFile)) {
   const size = statSync(preloadFile).size
   assert(size > 1024, 'extension-preload IIFE 产物存在', `${(size / 1024).toFixed(1)} kB`)
 } else {
-  notes.push('dist/extension-preload/extension-preload.js 未生成（先跑 pnpm build:extension-preload）')
+  fail('extension-preload IIFE 产物存在', '先跑 pnpm build:extension-preload')
 }
 
 const wasmDir = path.join(DIST, 'spa/wasm')
@@ -405,7 +405,7 @@ if (process.env.QA_VM_GROWTH_ONLY) {
   console.log('vm growth probe completed')
   process.exit(0)
 }
-const { results, nativeCalls } = await runSmoke()
+const { results, nativeCalls } = await runSmoke(existsSync(preloadFile) ? readFileSync(preloadFile, 'utf8') : '')
 for (const item of results) {
   if (item.ok) pass(item.name, item.detail)
   else fail(item.name, item.detail)

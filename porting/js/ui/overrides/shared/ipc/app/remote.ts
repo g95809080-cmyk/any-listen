@@ -12,10 +12,10 @@ function getExtensionName(extId: string): string {
 // 继承其他扩展事件与弹窗；只替换 Android 原先缺失的文件对话框。
 export default {
   ...upstream,
-  async showOpenBox(_key, extId, options) {
-    return openExtensionFileDialog(getExtensionName(extId), options, showFileSelectModal)
+  async showOpenBox(key, extId, options) {
+    return openExtensionFileDialog(getExtensionName(extId), options, showFileSelectModal, key)
   },
-  async showSaveBox(_key, extId, options) {
-    return saveExtensionFileDialog(getExtensionName(extId), options, showFileSaveModal)
+  async showSaveBox(key, extId, options) {
+    return saveExtensionFileDialog(getExtensionName(extId), options, showFileSaveModal, key)
   },
 } satisfies Partial<AnyListen.IPC.ClientIPC>

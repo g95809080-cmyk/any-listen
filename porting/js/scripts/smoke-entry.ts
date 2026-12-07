@@ -15,6 +15,7 @@ import nodePath from 'node:path'
 import nodeZlib from 'node:zlib'
 import { createMessage2Call, type ReadObj } from 'message2call'
 import { CANCELED_ERROR_MSG } from '@any-listen/common/constants'
+import { disableExtension } from '@any-listen/app/modules/worker/extensionService/manage'
 
 import { BridgeClient, ports, setBridgeClient } from '@porting/ports'
 import {
@@ -35,6 +36,7 @@ import * as zlibShim from '@porting/shims/zlib'
 import { evictFile, flushAll, getCachedFile, preloadFile } from '@porting/nodejs/SafeFS'
 import Store from '@porting/nodejs/Store'
 import { request } from '@porting/nodejs/request'
+import { buildFileMetadata, getFileLyric, getStrmFileUrl } from '@porting/nodejs/music'
 import * as vmShim from '@porting/shims/vm'
 import { withIpcCallbacks } from '../ui/ipc/callback-client'
 import { openExtensionFileDialog, saveExtensionFileDialog } from '../ui/ipc/extensionFileDialogs'
@@ -46,7 +48,14 @@ import {
   saveConfig as saveExtensionConfig,
   unloadConfig as unloadExtensionConfig,
 } from '../host/app/modules/worker/extensionService/shared/configStore'
-import { updateExtensionSettings } from '../host/app/modules/worker/extensionService/shared/index'
+import { loadExtension, stopRunExtension, updateExtensionSettings } from '../host/app/modules/worker/extensionService/shared/index'
+import { boxTools } from '../host/app/modules/extension/clientTools'
+import { extensionEvent as mainExtensionEvent } from '@/app/modules/extension'
+import { appState } from '@/app/app'
+import { workers } from '@/app/worker'
+import { socketEvent } from '@/modules/ipc/event'
+import { getMusicPic, getMusicUrl } from '@/app/modules/music'
+import { registerSocket, removeSocket, type ServerSocket } from '../host/modules/ipc/websocket'
 import {
   createSettingsBackupData,
   pickRestorableSettings,
@@ -270,7 +279,7 @@ function installFakeNativeBridge(): {
         return
       case 'fs.writeFile':
       case 'fs.writeFileAtomic': {
-        if (name === 'fs.writeFileAtomic' && failNext) {
+        if (failNext) {
           failNext = false
           reply({ code: 'EIO', message: 'simulated write failure' })
           return
@@ -347,6 +356,19 @@ function installFakeNativeBridge(): {
       }
       case 'fs.exists':
         reply(null, files.has(first))
+        return
+      case 'fs.stat': {
+        const file = files.get(first)
+        if (file) reply(null, { isFile: true, isDirectory: false, size: file.length, ctimeMs: 0, mtimeMs: 0 })
+        else reply({ code: 'ENOENT', message: `no such file: ${first}` })
+        return
+      }
+      case 'fs.mkdirp':
+      case 'log.write':
+        reply(null, null)
+        return
+      case 'fs.toPlayableUrl':
+        reply(null, `http://127.0.0.1/stream/${first.split('/').at(-1)}`)
         return
       case 'http.request': {
         const options = args[1] as { needRaw?: boolean }
@@ -613,6 +635,16 @@ async function testExtensionConfigStore(native: ReturnType<typeof installFakeNat
   assertEqual(getCachedFile(raceConfigPath), null, '失效的 getConfig 不能在 evict 后重建旧缓存')
   native.files.set(raceConfigPath, new TextEncoder().encode(JSON.stringify({ generation: 'fresh' })))
   assertEqual(await getExtensionConfig(raceExtension), { generation: 'fresh' }, '重装后的 getConfig 应读取新配置')
+
+  for (const corrupted of ['{', 'null', '["invalid"]']) {
+    await unloadExtensionConfig(extension)
+    native.files.set(configPath, new TextEncoder().encode(corrupted))
+    assertEqual(await getExtensionConfig(extension), {}, '损坏配置回退为空对象')
+    await saveExtensionConfig(extension, { recovered: corrupted })
+    await unloadExtensionConfig(extension)
+    assertEqual(await getExtensionConfig(extension), { recovered: corrupted }, '恢复应写回并重新读取 configuration.json')
+    assertTrue(!native.files.has(extension.dataDirectory), '扩展数据目录不能用作配置文件')
+  }
 }
 
 async function testExtensionSettingsQueue(native: ReturnType<typeof installFakeNativeBridge>): Promise<void> {
@@ -687,6 +719,112 @@ async function testExtensionSettingsQueue(native: ReturnType<typeof installFakeN
   } finally {
     extensionState.extensions = []
     extensionState.extensionSettings = null
+  }
+}
+
+async function testExtensionEnabledSettingRetry(native: ReturnType<typeof installFakeNativeBridge>): Promise<void> {
+  const filePath = '/data/user/0/com.anylisten/files/app/extension/retry-extensions.json'
+  const extension = {
+    id: 'qa-enabled-setting-retry', name: 'QA retry', enabled: true, official: true, loaded: false,
+    installedTimestamp: 1, updatedTimestamp: 2,
+  } as AnyListen.Extension.Extension
+  const previousPath = extensionState.configFilePath
+  const previousExtensions = extensionState.extensions
+  extensionState.configFilePath = filePath
+  extensionState.extensions = [extension]
+  native.files.set(filePath, new TextEncoder().encode(JSON.stringify([extension])))
+  try {
+    native.failNextWrite()
+    let failureCode = ''
+    try {
+      await disableExtension(extension.id)
+    } catch (error) {
+      failureCode = (error as { code?: string }).code ?? ''
+    }
+    assertEqual(failureCode, 'EIO', '禁用扩展时向调用方报告写入失败')
+    assertTrue(extension.enabled, '禁用状态写入失败后恢复原状态')
+
+    await disableExtension(extension.id)
+    const [saved] = JSON.parse(new TextDecoder().decode(native.files.get(filePath))) as AnyListen.Extension.Setting[]
+    assertEqual([extension.enabled, saved.enabled, saved.official], [false, false, true], '重试禁用须落盘并保留官方状态')
+
+    extension.enabled = true
+    const another = { ...extension, id: 'qa-concurrent-setting-retry' }
+    extensionState.extensions = [extension, another]
+    native.files.set(filePath, new TextEncoder().encode(JSON.stringify(extensionState.extensions)))
+    native.failNextWrite()
+    const failed = disableExtension(extension.id).then(() => '', (error: { code?: string }) => error.code)
+    await disableExtension(another.id)
+    assertEqual(await failed, 'EIO', '并发禁用中的第一个写入仍能报错')
+    const settings = JSON.parse(new TextDecoder().decode(native.files.get(filePath))) as AnyListen.Extension.Setting[]
+    assertEqual(settings.map((setting) => setting.enabled), [true, false], '后续写入只保存回滚后的状态')
+  } finally {
+    extensionState.configFilePath = previousPath
+    extensionState.extensions = previousExtensions
+  }
+}
+
+async function testAudioMetadata(native: ReturnType<typeof installFakeNativeBridge>): Promise<void> {
+  const frame = (id: string, data: Buffer) => {
+    const header = Buffer.alloc(10)
+    header.write(id)
+    header.writeUInt32BE(data.length, 4)
+    return Buffer.concat([header, data])
+  }
+  const textFrame = (id: string, text: string) => frame(id, Buffer.from(`\0${text}`))
+  const riffChunk = (id: string, data: Buffer) => {
+    const header = Buffer.alloc(8)
+    header.write(id)
+    header.writeUInt32LE(data.length, 4)
+    return Buffer.concat([header, data, Buffer.alloc(data.length % 2)])
+  }
+  const lyric = '[00:01.00]A line of embedded lyrics'
+  const tags = Buffer.concat([
+    textFrame('TIT2', 'Song title'), textFrame('TPE1', 'Artist A'), textFrame('TPE1', 'Artist B'),
+    textFrame('TRCK', '3/10'), textFrame('TPOS', '2/3'), frame('USLT', Buffer.from(`\0eng\0${lyric}`)),
+  ])
+  const id3 = Buffer.from([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, tags.length >> 7, tags.length & 127])
+  const format = Buffer.alloc(16)
+  format.writeUInt16LE(1, 0) // PCM
+  format.writeUInt16LE(1, 2) // mono
+  format.writeUInt32LE(8_000, 4)
+  format.writeUInt32LE(16_000, 8)
+  format.writeUInt16LE(2, 12)
+  format.writeUInt16LE(16, 14)
+  const wavHeader = [Buffer.from('WAVE'), riffChunk('fmt ', format)]
+  const wavData = riffChunk('data', Buffer.alloc(16_000))
+  const wav = riffChunk('RIFF', Buffer.concat([
+    ...wavHeader,
+    riffChunk('LIST', Buffer.concat([Buffer.from('INFO'), riffChunk('IART', Buffer.from('RIFF credit\0'))])),
+    riffChunk('id3 ', Buffer.concat([id3, tags])), wavData,
+  ]))
+  const path = '/fixtures/tagged.WAV'
+  native.files.set(path, wav)
+  const parsed = await buildFileMetadata(path)
+  assertEqual([parsed?.name, parsed?.singer, parsed?.trackNo, parsed?.discNo], ['Song title', 'Artist A、Artist B', 3, 2], 'WAV ID3 歌手、曲目号和盘号')
+  assertEqual(await getFileLyric(path), lyric, 'WAV 内嵌 ID3 歌词')
+  const unparsed = await buildFileMetadata(path, false)
+  assertEqual([unparsed?.name, unparsed?.ext, unparsed?.unparsed], ['tagged', 'wav', true], '大写 WAV 跳过解析时使用不带后缀的文件名')
+  const untaggedPath = '/fixtures/untagged.WaV'
+  native.files.set(untaggedPath, riffChunk('RIFF', Buffer.concat([...wavHeader, wavData])))
+  const untagged = await buildFileMetadata(untaggedPath)
+  assertEqual([untagged?.name, untagged?.ext, untagged?.unparsed], ['untagged', 'wav', false], '混合大小写 WAV 缺少标题标签时使用不带后缀的文件名')
+  const streamPath = '/fixtures/live.STRM'
+  const streamUrl = 'https://example.test/audio.mp3'
+  native.files.set(streamPath, Buffer.from(streamUrl))
+  assertEqual((await buildFileMetadata(streamPath, false))?.ext, '', '大写 STRM 走流媒体元数据分支')
+  assertEqual((await buildFileMetadata(streamPath, false))?.name, 'live', '大写 STRM 未解析时曲名去掉扩展名')
+  const utilService = Object.getOwnPropertyDescriptor(workers, 'utilService')!
+  Object.defineProperty(workers, 'utilService', {
+    configurable: true,
+    value: { getStrmFileUrl, getMusicFilePic: async () => '/fixtures/cover.jpg' },
+  })
+  try {
+    const musicInfo = { isLocal: true, meta: { filePath: streamPath, deviceId: appState.machineId } } as AnyListen.Music.MusicInfoLocal
+    assertEqual((await getMusicUrl({ musicInfo })).url, streamUrl, '真实取流入口播放大写 STRM 文件内的 URL')
+    assertEqual((await getMusicPic({ musicInfo })).url, 'http://127.0.0.1/stream/cover.jpg', '真实封面入口接受本地图片路径')
+  } finally {
+    Object.defineProperty(workers, 'utilService', utilService)
   }
 }
 
@@ -963,6 +1101,119 @@ async function testExtensionVmJobs(): Promise<void> {
   }
 }
 
+async function testExtensionVmFeatureCallbacks(): Promise<void> {
+  await vmShim.initVmShim()
+  const messages: unknown[] = []
+  let trigger: ((id: string) => void) | undefined
+  let timeoutCall: unknown[] | undefined
+  const ctx = vmShim.createContext({
+    vmFeature: {
+      timer: {
+        set_timeout(id: string, type: number, ms: number) {
+          timeoutCall = [id, type, ms]
+        },
+        clear_timeout() {},
+        ontrigger_timeout: vmShim.callbackRegistration((handler: (id: string) => void) => {
+          trigger = handler
+        }, 0),
+      },
+    },
+    postmessage: (key: string, data: unknown) => {
+      messages.push([key, data])
+    },
+  })
+  try {
+    vmShim.runInContext(`
+      vmFeature.timer.ontrigger_timeout(id => postmessage('timer', id))
+      vmFeature.timer.set_timeout('t1', 0, 10)
+      postmessage('ready', 'ok')
+    `, ctx)
+    assertTrue(typeof trigger === 'function', 'vmFeature.timer.ontrigger_timeout 回调')
+    assertEqual(timeoutCall, ['t1', 0, 10], '嵌套 vmFeature.timer.set_timeout')
+    trigger?.('t1')
+    assertEqual(messages, [['ready', 'ok'], ['timer', 't1']], '宿主调用沙箱回调')
+    const originalTrigger = trigger
+    vmShim.runInContext("vmFeature.timer.ontrigger_timeout(id => postmessage('replacement', id))", ctx)
+    originalTrigger?.('expired')
+    trigger?.('t2')
+    assertEqual(messages.at(-1), ['replacement', 't2'], '新注册替换旧回调')
+    assertEqual(messages.length, 3, '旧回调句柄已释放')
+
+    vmShim.runInContext(`vmFeature.timer.ontrigger_timeout(() => {
+      const total = Array.from({ length: 30_000 }, (_, i) => i).reduce((sum, value) => sum + value, 0)
+      postmessage('sum', total)
+    })`, ctx)
+    const previousNow = Object.getOwnPropertyDescriptor(performance, 'now')
+    let clockReads = 0
+    let callbackError = ''
+    Object.defineProperty(performance, 'now', { configurable: true, value: () => clockReads++ === 0 ? 0 : 6_000 })
+    try {
+      trigger?.('deadline')
+    } catch (error) {
+      callbackError = String(error)
+    } finally {
+      if (previousNow) Object.defineProperty(performance, 'now', previousNow)
+      else Reflect.deleteProperty(performance, 'now')
+    }
+    assertTrue(callbackError.includes('interrupted'), `宿主异步回调超过执行期限会中断（检查 ${clockReads} 次，${callbackError || '没有错误'}）`)
+    assertEqual(vmShim.runInContext('1 + 1', ctx), 2, '执行期限中断后上下文可继续使用')
+  } finally {
+    vmShim.destroyContext(ctx)
+  }
+  trigger?.('after destroy')
+  assertEqual(messages.length, 3, '销毁后无回调进入 QuickJS')
+}
+
+async function testExtensionPreload(native: ReturnType<typeof installFakeNativeBridge>, preload: string): Promise<void> {
+  const directory = '/data/user/0/com.anylisten/files/app/extension/qa-preload'
+  const extension = {
+    id: 'qa-preload', name: 'QA', version: '1.0.0', grant: [], i18nMessages: {},
+    directory, dataDirectory: `${directory}/data`, enter: `${directory}/index.js`, enabled: true,
+  } as unknown as AnyListen.Extension.Extension
+  const previousPreload = extensionState.preloadScript
+  extensionState.preloadScript = preload
+  native.files.set(extension.enter, new TextEncoder().encode(`
+    const { command, storage } = require('any-listen')
+    command.registerCommand('roundtrip', async () => {
+      await new Promise(resolve => setTimeout(resolve, 1))
+      await storage.writeFile('roundtrip.bin', 'AH//', 'base64')
+      return storage.readFile('roundtrip.bin', 'base64')
+    })
+    command.registerCommand('late', () => storage.readFile('roundtrip.bin', 'base64'))
+  `))
+  let watchdog: ReturnType<typeof setTimeout> | undefined
+  try {
+    await loadExtension(extension)
+    const state = contextState.vmContexts.get(extension.id)
+    if (!state || !extension.loaded) throw new Error(extension.errorMessage ?? 'compiled preload did not start')
+    const roundtrip = await Promise.race([
+      state.preloadFuncs.executeCommand('roundtrip', []),
+      new Promise<never>((_, reject) => {
+        watchdog = setTimeout(() => reject(new Error('compiled preload did not respond')), 2_000)
+      }),
+    ])
+    assertEqual(roundtrip, 'AH//', '真实 preload 的定时器、消息往返和 base64 文件读写')
+
+    native.holdNextRead()
+    const late = state.preloadFuncs.executeCommand('late', []).then(() => '', (error: Error) => error.message)
+    await new Promise((resolve) => setImmediate(resolve))
+    await stopRunExtension(extension)
+    assertEqual(await late, 'destroy', '停止时结算等待中的请求')
+    assertEqual(native.releaseHeldReads(), 1, '原生文件读取可以在扩展销毁后返回')
+    await new Promise((resolve) => setImmediate(resolve))
+    assertTrue(!contextState.vmContexts.has(extension.id), '停止后移除 QuickJS 上下文')
+
+    native.files.set(extension.enter, new TextEncoder().encode(`throw new Error('extension startup failed')`))
+    await loadExtension(extension)
+    assertTrue(!extension.loaded && !contextState.vmContexts.has(extension.id), '启动失败必须释放上下文')
+  } finally {
+    if (watchdog) clearTimeout(watchdog)
+    native.releaseHeldReads()
+    await stopRunExtension(extension)
+    extensionState.preloadScript = previousPreload
+  }
+}
+
 export async function qaVmGrowth(): Promise<void> {
   await vmShim.initVmShim()
   const ctx = vmShim.createContext()
@@ -1091,10 +1342,11 @@ async function testExtensionFileDialogs(): Promise<void> {
   const selected = await openExtensionFileDialog('音源扩展', {
     title: '选择音源', defaultPath: '/sources', openLabel: '导入',
     canSelectMany: true, filters: { JavaScript: ['js'] },
-  }, async (options) => {
+  }, async (options, key) => {
+    assertEqual(key, 'open-key', '打开传递对话框关闭键')
     openOptions = options
     return { canceled: false, filePaths: ['/sources/a.js', '/sources/b.js'] }
-  })
+  }, 'open-key')
   assertEqual(selected, ['/sources/a.js', '/sources/b.js'], '多选结果')
   assertEqual(openOptions, {
     modalTitle: '音源扩展', title: '选择音源', defaultPath: '/sources',
@@ -1110,14 +1362,54 @@ async function testExtensionFileDialogs(): Promise<void> {
   assertEqual(canceled, [], '取消时不得返回路径')
   const saved = await saveExtensionFileDialog('音源扩展', {
     title: '导出音源', canSelectFolder: true, saveLabel: '导出',
-  }, async (options) => {
+  }, async (options, key) => {
+    assertEqual(key, 'save-key', '保存传递对话框关闭键')
     assertTrue(options.selectFolder === true && options.buttonLabel === '导出', '保存目录参数')
     return { canceled: false, filePath: '/export' }
-  })
+  }, 'save-key')
   assertEqual(saved, '/export', '保存目录')
   assertEqual(await saveExtensionFileDialog('', { title: '取消' }, async () => ({
     canceled: true, filePath: '/must-not-return',
   })), '', '取消保存时不得返回路径')
+}
+
+async function testExtensionDialogQueue(): Promise<void> {
+  const actions: string[] = []
+  let finishActive: (value: string) => void = () => {}
+  const socket = {
+    winType: 'main', isInited: false,
+    remote: { closeMessageBox: async (key: string) => { actions.push(`close:${key}`) } },
+  } as ServerSocket
+  const first = boxTools.showBox('open-late', 'stopping', true, async () => {
+    actions.push('open:first')
+    return new Promise<string>((resolve) => { finishActive = resolve })
+  }).catch((error: Error) => error.message)
+  const second = boxTools.showBox('save-late', 'stopping', true, async () => {
+    actions.push('open:queued')
+    return 'unexpected'
+  }).catch((error: Error) => error.message)
+  registerSocket(socket)
+  try {
+    assertEqual(actions, [], 'WebView 就绪前等待')
+    socket.isInited = true
+    socketEvent.new_socket_inited(socket as Parameters<typeof socketEvent.new_socket_inited>[0])
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    assertEqual(actions, ['open:first'], '虚拟客户端就绪后打开排在最前的对话框')
+    const next = boxTools.showBox('next-dialog', 'other', true, async () => {
+      actions.push('open:next')
+      return 'next'
+    })
+    mainExtensionEvent.extensionEvent({ action: 'stoping', data: 'stopping' })
+    assertEqual(await Promise.all([first, second, next]), ['Extension is stopping', 'Extension is stopping', 'next'], '停止时取消同一扩展的活动和排队对话框')
+    finishActive('late reply')
+    assertEqual(actions, ['open:first', 'close:open-late', 'open:next', 'close:next-dialog'], '关闭已发送的弹窗，并接续其他扩展')
+  } finally {
+    boxTools.closeBox('open-late')
+    boxTools.closeBox('save-late')
+    boxTools.closeBox('next-dialog')
+    finishActive('cleanup')
+    removeSocket(socket)
+  }
 }
 
 async function testHttpResponseCompatibility(native: ReturnType<typeof installFakeNativeBridge>): Promise<void> {
@@ -1233,7 +1525,7 @@ function testSettingsBackup(): void {
 /* ------------------------------------------------------------------ *
  * 入口
  * ------------------------------------------------------------------ */
-export async function runSmoke(): Promise<{ results: SmokeResult[]; nativeCalls: number }> {
+export async function runSmoke(preload: string): Promise<{ results: SmokeResult[]; nativeCalls: number }> {
   check('path（posix 语义）', testPath)
   check('crypto hash（对标 node:crypto）', testHash)
   check('crypto AES（对标 node:crypto）', testAes)
@@ -1248,12 +1540,16 @@ export async function runSmoke(): Promise<{ results: SmokeResult[]; nativeCalls:
   await checkAsync('扩展沙箱任务内存扩容与销毁', qaVmGrowth)
   await checkAsync('扩展沙箱双向消息', testExtensionVmMessages)
   await checkAsync('扩展沙箱 Promise 回调', testExtensionVmJobs)
+  await checkAsync('扩展沙箱 vmFeature 嵌套回调', testExtensionVmFeatureCallbacks)
   await checkAsync('扩展隔离上下文桥接', testExtensionVmIsolateBridge)
   await checkAsync('隔离上下文定时器、上限与释放', testIsolateTimersAndCleanup)
   await checkAsync('备份、同步与目录扫描回调桥接', testUiIpcCallbacks)
   await checkAsync('扩展文件对话框多选、目录与取消', testExtensionFileDialogs)
+  await checkAsync('扩展文件对话框等待 WebView 与停止时清队列', testExtensionDialogQueue)
 
   const native = installFakeNativeBridge()
+  await checkAsync('真实扩展 preload 握手、异步返回与销毁', () => testExtensionPreload(native, preload))
+  await checkAsync('音频元数据 WAV 歌手、歌词、曲目号及大写 STRM', () => testAudioMetadata(native))
   await checkAsync('SQLite 后台立即落盘及并发写入', () => testSqliteLifecycle(native))
   await checkAsync('同步冲突与快照合并', () => testSyncConflictMerge(native))
   await checkAsync('HTTP 响应头、原始字节与 503 重试', () => testHttpResponseCompatibility(native))
@@ -1263,6 +1559,7 @@ export async function runSmoke(): Promise<{ results: SmokeResult[]; nativeCalls:
   await checkAsync('SafeFS 并发预载、慢读与卸载重装', () => testSafeFsPreloadRace(native))
   await checkAsync('扩展配置写穿、失败与卸载重装', () => testExtensionConfigStore(native))
   await checkAsync('扩展设置并发更新按 ID 串行、不同扩展互不阻塞', () => testExtensionSettingsQueue(native))
+  await checkAsync('扩展启用状态写盘失败后可重试', () => testExtensionEnabledSettingRetry(native))
   await checkAsync('listTree 流式回调（[2,…] 反推 + 回调释放）', () =>
     testStreamingListTree(native.client)
   )

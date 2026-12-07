@@ -8,7 +8,7 @@
 import { sizeFormate } from '@any-listen/common/utils'
 import type { IAudioMetadata } from 'music-metadata'
 
-import { basename, checkFile, extname, getFileStats } from '@porting/nodejs/index'
+import { basename, checkFile, extname, extnameRaw, getFileStats } from '@porting/nodejs/index'
 import { getMetadataLyric, parseFileBuffer, parseBufferMetadata, isMusicFile, type FileMetadata } from '@porting/nodejs/music-metadata'
 import { buildStrmFileMetadata, getStrmFileLyric, getStrmFilePic } from '@any-listen/nodejs/strm'
 
@@ -16,14 +16,19 @@ export { parseBufferMetadata, isMusicFile }
 export type { FileMetadata }
 
 export const buildFileMetadata = async (path: string, parseMetadata = true): Promise<FileMetadata | null> => {
-  if (path.endsWith('.strm')) return buildStrmFileMetadata(path, parseMetadata)
+  if (path.toLowerCase().endsWith('.strm')) {
+    const metadata = await buildStrmFileMetadata(path, parseMetadata)
+    // 上游 extname 会转成小写，basename 再按小写后缀剥离时匹配不到 `.STRM`
+    if (!parseMetadata && metadata) metadata.name = basename(path, extnameRaw(path))
+    return metadata
+  }
 
   if (parseMetadata) {
     const { parseFileMetadata } = await import('./music-metadata')
     return parseFileMetadata(path)
   }
   const ext = extname(path)
-  const name = basename(path, ext)
+  const name = basename(path, extnameRaw(path))
   return {
     unparsed: true,
     name,
@@ -56,7 +61,7 @@ const getFileMetadata = async (path: string): Promise<IAudioMetadata | null> => 
 }
 
 export const getFilePic = async (path: string) => {
-  if (path.endsWith('.strm')) return getStrmFilePic(path)
+  if (path.toLowerCase().endsWith('.strm')) return getStrmFilePic(path)
   const metadata = await getFileMetadata(path)
   if (!metadata) return null
   const { selectCover } = await import('music-metadata')
@@ -64,7 +69,7 @@ export const getFilePic = async (path: string) => {
 }
 
 export const getFileLyric = async (path: string) => {
-  if (path.endsWith('.strm')) return getStrmFileLyric(path)
+  if (path.toLowerCase().endsWith('.strm')) return getStrmFileLyric(path)
   const metadata = await getFileMetadata(path)
   const lyric = getMetadataLyric(metadata)
   const { isLikelyGarbage } = await import('@any-listen/common/utils')

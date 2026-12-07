@@ -30,7 +30,6 @@
       "@porting/*": ["./*"],
       /* 绕过覆写直指上游原文件（对应 vite.config.mjs 的 RAW_TARGETS） */
       "@porting-uplink/web-server/*": ["../../source/packages/web-server/src/*"],
-      "@porting-uplink/extension-host-context": ["../../source/packages/shared/app/modules/worker/extensionService/vm/hostContext/index.ts"],
       "@porting-uplink/proxy-server": ["../../source/packages/shared/app/modules/proxyServer/index.ts"],
       "@porting-uplink/plugins/player": ["../../source/packages/view-main/src/plugins/player/index.ts"],
       "@/*": ["../../source/packages/web-server/src/*"],

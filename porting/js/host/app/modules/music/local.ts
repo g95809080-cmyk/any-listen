@@ -21,7 +21,7 @@ import { appState } from '@/app/app'
 import { workers } from '@/app/worker'
 import { ports } from '@porting/ports'
 
-import { createMediaPublicPath, createPicPublicPath } from '@porting/host/app/modules/fileSystem'
+import { checkAllowPath, createMediaPublicPath, createPicPublicPath } from '@porting/host/app/modules/fileSystem'
 import { getCachedLyricInfo } from '@/app/modules/music/shared'
 
 /** 领域错误码：本地音乐条目的 deviceId 不属于本机（需要重新绑定本地目录） */
@@ -67,16 +67,18 @@ function assertDeviceBound(musicInfo: AnyListen.Music.MusicInfoLocal): void {
 
 export const getMusicUrl = async ({
   musicInfo,
+  isRefresh = false,
 }: {
   musicInfo: AnyListen.Music.MusicInfoLocal
   isRefresh?: boolean
   quality?: string
 }): Promise<AnyListen.IPCMusic.MusicUrlInfo | null> => {
+  if (isRefresh) return null
   assertDeviceBound(musicInfo)
   const filePath = await getLocalFilePath(musicInfo)
-  if (!filePath) return null
+  if (!filePath || !checkAllowPath(filePath)) return null
 
-  if (filePath.endsWith('.strm')) {
+  if (filePath.toLowerCase().endsWith('.strm')) {
     const strmUrl = await workers.utilService.getStrmFileUrl(filePath)
     if (!strmUrl) return null
     return { url: strmUrl, quality: '128k', isFromCache: false }
@@ -94,7 +96,7 @@ export const getMusicPicUrl = async ({
   musicInfo: AnyListen.Music.MusicInfoLocal
   isRefresh?: boolean
 }): Promise<AnyListen.IPCMusic.MusicPicInfo | null> => {
-  assertDeviceBound(musicInfo)
+  if (musicInfo.meta.deviceId !== appState.machineId || !checkAllowPath(musicInfo.meta.filePath)) return null
   let refresh = isRefresh
   if (refresh && (!musicInfo.meta.picUrl || !(await verifyResourceBoolean(musicInfo.meta.picUrl)))) {
     refresh = false
@@ -124,7 +126,7 @@ export const getLyricInfo = async ({
   musicInfo: AnyListen.Music.MusicInfoLocal
   isRefresh?: boolean
 }): Promise<AnyListen.IPCMusic.MusicLyricInfo | null> => {
-  assertDeviceBound(musicInfo)
+  if (musicInfo.meta.deviceId !== appState.machineId || !checkAllowPath(musicInfo.meta.filePath)) return null
   if (isRefresh) return null
 
   const [lyricInfo, fileLyricInfo] = await Promise.all([

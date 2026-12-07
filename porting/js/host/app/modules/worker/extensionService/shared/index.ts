@@ -16,7 +16,66 @@
  */
 
 export * from '@any-listen/app/modules/worker/extensionService/shared/index'
-import { updateExtensionSettings as updateExtensionSettingsRaw } from '@any-listen/app/modules/worker/extensionService/shared/index'
+import { extensionEvent } from '@any-listen/app/modules/worker/extensionService/event'
+import {
+  loadExtension as loadExtensionRaw,
+  stopRunExtension as stopRunExtensionRaw,
+  updateExtensionSettings as updateExtensionSettingsRaw,
+} from '@any-listen/app/modules/worker/extensionService/shared/index'
+import { extensionState } from '@any-listen/app/modules/worker/extensionService/state'
+import { contextState } from '@any-listen/app/modules/worker/extensionService/vm/hostContext/state'
+import { ports } from '@porting/ports'
+
+import { destroyContext } from '../vm/hostContext'
+
+const loading = new Map<string, Promise<void>>()
+
+export const loadExtension = async (extension: AnyListen.Extension.Extension): Promise<void> => {
+  const { id, enabled } = extension
+  const existing = loading.get(id)
+  if (existing) return existing
+  const task = loadExtensionRaw(extension).finally(async () => {
+    if (contextState.vmContexts.get(id)?.extension !== extension) return
+    if (!extension.loaded) {
+      extensionEvent.stoping(id)
+      await destroyContext(id)
+    } else if (enabled && !extension.enabled) {
+      await stopRunExtensionRaw(extension)
+    }
+  })
+  loading.set(id, task)
+  try {
+    await task
+  } finally {
+    loading.delete(id)
+  }
+}
+
+export const stopRunExtension = async (extension: AnyListen.Extension.Extension) => {
+  await loading.get(extension.id)
+  return stopRunExtensionRaw(extension)
+}
+
+let savedExtensionList: { path: string; content: string } | undefined
+let extensionListWrite: Promise<void> = Promise.resolve()
+
+export const saveExtensionsSetting = (extensions: AnyListen.Extension.Extension[]): Promise<void> => {
+  const path = extensionState.configFilePath
+  if (!path) return Promise.resolve()
+
+  const write = extensionListWrite.then(async () => {
+    // Read the live list after any previous failed operation has rolled back its changes.
+    const content = JSON.stringify(extensions.map(({ id, name, enabled, installedTimestamp, updatedTimestamp, removed, official }) =>
+      ({ id, name, enabled, installedTimestamp, updatedTimestamp, removed, official }) satisfies AnyListen.Extension.Setting
+    ))
+    if (savedExtensionList?.path === path && savedExtensionList.content === content) return
+
+    await ports.fs.writeFileAtomic(path, new TextEncoder().encode(content))
+    savedExtensionList = { path, content }
+  })
+  extensionListWrite = write.catch(() => {})
+  return write
+}
 
 const updateQueues = new Map<string, Promise<void>>()
 

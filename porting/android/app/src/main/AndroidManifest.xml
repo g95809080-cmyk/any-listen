@@ -31,6 +31,7 @@
 
     <!-- Android 11+ 包可见性：openUrl / 分享需要能查到浏览器与分享目标 -->
     <queries>
+        <package android:name="com.miui.carlink" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
@@ -86,6 +87,15 @@
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </service>
+
+        <!-- CarWith 通用音源入口：标准 MediaBrowserService AIDL -->
+        <service
+            android:name=".CarWithMediaBrowserService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
 

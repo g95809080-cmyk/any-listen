@@ -21,7 +21,6 @@ jobs:
 
     env:
       UPSTREAM_REPO: https://github.com/any-listen/any-listen.git
-      UPSTREAM_COMMIT: c8f40eab05021735b969e5991e6ec2f2c63e83b8
 
     steps:
       - name: Checkout repository
@@ -29,11 +28,14 @@ jobs:
 
       - name: Checkout pinned upstream
         run: |
+          upstream_commit=$(cat porting/upstream-commit.txt)
           git init source
           git -C source remote add origin "$UPSTREAM_REPO"
-          git -C source fetch --depth 1 origin "$UPSTREAM_COMMIT"
+          git -C source fetch --depth 1 origin "$upstream_commit"
           git -C source checkout --detach FETCH_HEAD
-          git -C source rev-parse HEAD
+          actual_commit=$(git -C source rev-parse HEAD)
+          test "$actual_commit" = "$upstream_commit"
+          echo "Upstream: $actual_commit"
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -107,6 +109,7 @@ jobs:
           {
             echo "Any Listen for Android"
             echo "Commit: $GITHUB_SHA"
+            echo "Upstream: $(git -C source rev-parse HEAD)"
             echo "Built: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             echo

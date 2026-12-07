@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.security.MessageDigest
 
 plugins {
   alias(libs.plugins.android.library)
@@ -42,6 +43,7 @@ kotlin {
 val projectRoot = rootProject.projectDir                 // porting/android
 val jsProjectDir = projectRoot.resolve("../js")          // porting/js
 val jsDistDir = jsProjectDir.resolve(providers.gradleProperty("jsDistDir").orElse("dist").get())
+val upstreamPinFile = projectRoot.resolve("../upstream-commit.txt")
 val placeholderDir = projectDir.resolve("placeholder")
 val appWebAssetsDir = projectRoot.resolve("app/src/main/assets/web")
 val targetSpaDir = appWebAssetsDir.resolve("spa")
@@ -103,10 +105,12 @@ tasks.register<Exec>("buildWebJs") {
     }
     val pkg = jsProjectDir.resolve("package.json")
     if (!pkg.exists()) {
+      if (requireWeb.get()) throw GradleException("[webassets] Missing ${pkg.path}")
       logger.warn("[webassets] package.json not found at ${pkg.path} -> skip JS build (placeholder SPA will be used)")
       return@onlyIf false
     }
     if (!jsProjectDir.resolve("node_modules").exists()) {
+      if (requireWeb.get()) throw GradleException("[webassets] Run pnpm install in porting/js before building web assets")
       logger.warn("[webassets] porting/js/node_modules missing -> skip JS build (run `pnpm install`; placeholder SPA will be used)")
       return@onlyIf false
     }
@@ -119,7 +123,7 @@ tasks.register<Exec>("buildWebJs") {
   }
   // JS 侧由 fullstack 并行开发，可能正处于半成品状态：
   // 失败不阻断原生构建（否则 native 侧被 JS 的中间态卡死），但必须**大声**告警。
-  isIgnoreExitValue = true
+  isIgnoreExitValue = !requireWeb.get()
   dependsOn(cleanJsDistTask)
   doLast {
     val code = executionResult.get().exitValue
@@ -136,6 +140,8 @@ tasks.register<Sync>("syncWebAssets") {
   group = "webassets"
   description = "把 porting/js/dist 的产物同步到 app/src/main/assets/web/spa（缺失时放占位 SPA）"
   dependsOn("buildWebJs")
+  inputs.property("requireWeb", requireWeb)
+  inputs.property("skipWebCheck", skipWebCheck)
 
   into(targetSpaDir)
   // 占位与真实产物会有同名文件（index.html）；按 from 顺序覆盖，后加入的 dist 生效
@@ -146,35 +152,41 @@ tasks.register<Sync>("syncWebAssets") {
 
   // 2) 真实产物。dist 的布局是 dist/spa/**（SPA 本体）+ 可选的 dist/wasm、dist/extension-preload.js。
   //    统一拍平到 assets/web/spa 下，保证 SPA 里的相对路径（./assets/xxx.js、./wasm/*.wasm）可直接命中。
-  if (jsDistDir.resolve("spa").isDirectory) {
-    from(jsDistDir.resolve("spa")) {
-      // sourcemap 只对桌面调试有用，打进 APK 白占 3–5MB
-      exclude("**/*.map", "**/*.ts")
-    }
+  from(jsDistDir.resolve("spa")) {
+    // sourcemap 只对桌面调试有用，提交标记只在打包前校验
+    exclude("**/*.map", "**/*.ts", "upstream-commit.txt")
   }
-  if (jsDistDir.isDirectory) {
-    from(jsDistDir) {
-      // 这里是把 dist 根「拍平」进 assets/web/spa，凡是 dist 根出现的东西都会被原样带走，
-      // 所以必须挡死垃圾区：vite 清目录失败时的兜底会把旧产物改名成 `spa.old.<ts>`，
-      // 实测被这份 flat copy 塞进 APK 89 个文件 / 26MB（`assets/web/spa/spa.old.1793678981054`）。
-      // 无论谁在 dist 根放临时/备份目录，都不该进包。
-      exclude(
-        "spa/**",
-        // 兜底：`spa` 的变体目录（`spa.old.<ts>`、以及任何手工 copy 出来的 `spa.xxx`）都不是合法产物。
-        // 实测把 dist/spa 临时改名成 dist/spa.__f5test 做缺产物演练时，`spa/**` 匹配不到它，
-        // 整个目录被拍平进 assets/web/spa 当垃圾带走 —— 排除规则要按「spa 前缀」而不是精确名。
-        "spa.*/**",
-        "**/*.map",
-        "**/*.old.*",
-        "**/.trash/**",
-        // `pnpm` 的 smoke 测试脚本会落到 dist/smoke/smoke.mjs（Node 脚本，不是运行时资源）
-        "smoke/**",
-        "**/.DS_Store",
-      )
-    }
+  from(jsDistDir) {
+    // dist 根会拍平进 assets/web/spa。排除单独同步的 SPA、备份和测试产物。
+    exclude(
+      "spa/**",
+      "spa.*/**",
+      "**/*.map",
+      "**/*.old.*",
+      "**/.trash/**",
+      "smoke/**",
+      "**/.DS_Store",
+      "extension-preload/upstream-commit.txt",
+    )
   }
 
   onlyIf {
+    if (requireWeb.get()) {
+      val expected = upstreamPinFile.readText().trim()
+      val entries = mapOf("spa" to "index.html", "extension-preload" to "extension-preload.js")
+      for ((part, entry) in entries) {
+        val marker = jsDistDir.resolve("$part/upstream-commit.txt")
+        val actual = marker.takeIf { it.isFile }?.readText()?.trim()
+        val problem = when {
+          actual != expected -> "$part upstream is ${actual ?: "unknown"}, expected $expected."
+          !jsDistDir.resolve("$part/$entry").isFile -> "Missing $part/$entry."
+          else -> continue
+        }
+        val message = "[webassets] $problem Run pnpm build:all in porting/js."
+        logger.error(message)
+        throw GradleException(message)
+      }
+    }
     if (!jsDistDir.isDirectory) {
       logger.warn(
         "[webassets] ${jsDistDir.path} does not exist -> placeholder SPA. The APK installs and the bridge works, " +
@@ -194,28 +206,6 @@ tasks.register<Sync>("syncWebAssets") {
         placeholderDir.walkTopDown().filter { it.isFile }.count()
       } else {
         0
-      }
-      /* `-PrequireWeb=true` 的判定必须在 `existing > placeholderFiles` **之外**（F-5）。
-       *
-       * 原来 throw 写在那个 if 里面，导致两种场景静默通过：
-       *   1) 干净检出：`targetSpaDir` 还没有任何文件 → existing=0，`0 > 1` 为假 → 不抛；
-       *   2) 之前被打成过占位包：existing=1 == placeholderFiles → `1 > 1` 为假 → 不抛，
-       *      而且此后**永久失效**（占位包自己把 existing 钉在 1，条件再也不会成立）。
-       * 也就是说这个"防白屏包"的开关在最需要它的时候（干净环境 / 已污染环境）恰好不生效。
-       * `requireWeb` 的语义就是"产物必须真实存在"，与目标目录当前有什么无关，所以判定独立。 */
-      if (requireWeb.get()) {
-        val extra = if (existing > placeholderFiles) {
-          " (target currently holds $existing real files that this sync would have replaced with the placeholder)"
-        } else {
-          ""
-        }
-        val msg = "[webassets] -PrequireWeb=true but ${jsDistDir.resolve("spa").path} does not exist; " +
-          "refusing to package the placeholder SPA (installs to a blank screen / stuck at Loading...). " +
-          "Run `pnpm -C ../../js build:all` to completion, then rebuild." + extra
-        // Gradle 会把 onlyIf 里抛的异常包成「Could not evaluate onlyIf predicate」，真正的
-        // 原因只在 --stacktrace 里才看得到 —— 门禁失败的输出必须自己说明原因，所以先 error 一行。
-        logger.error(msg)
-        throw GradleException(msg)
       }
       if (existing > placeholderFiles) {
         val msg = "[webassets] dist/spa is missing while ${targetSpaDir.path} still holds $existing files of " +
@@ -244,6 +234,9 @@ tasks.register<Sync>("syncWebAssets") {
     //   2) 入口 + 各 worker 里提到的所有 `*.worker-<hash>.js` 必须在；
     //   3) 反过来，没有任何文件引用的 worker 是上一代残留，报出来（不失败）。
     val spaAssetsDir = targetSpaDir.resolve("assets")
+    if (requireWeb.get() && !spaAssetsDir.isDirectory) {
+      throw GradleException("[webassets] No SPA assets were synced from ${jsDistDir.path}")
+    }
     if (spaAssetsDir.isDirectory) {
       // 递归扫：vite 目前把 chunk 平铺在 assets/ 下，但换成 assets/chunks/ 之类也不必改这里
       val jsFiles = spaAssetsDir.walkTopDown().filter { it.isFile && it.name.endsWith(".js") }.toList()
@@ -259,6 +252,10 @@ tasks.register<Sync>("syncWebAssets") {
         .ifEmpty {
           jsFiles.map { it.name }.filter { Regex("""^main\.[A-Za-z0-9_-]{8}\.js$""").matches(it) }
         }
+
+      if (requireWeb.get() && entryNames.isEmpty()) {
+        throw GradleException("[webassets] No SPA entry was found after sync")
+      }
 
       if (entryNames.isNotEmpty()) {
         val jsByName = jsFiles.associateBy { it.name }
@@ -338,22 +335,33 @@ tasks.register<Sync>("syncWebAssets") {
     }
 
     // 体积体检：APK 里 ~20MB 都是这块，出问题要能在构建日志里第一眼看到。
-    // 顺手统计「同内容不同 hash」的重复产物（vite 多入口写同一 outDir 且未清空时会这样），
-    // 这类文件对运行没有任何用，纯占 APK 体积。
     val files = targetSpaDir.walkTopDown().filter { it.isFile }.toList()
     val totalBytes = files.sumOf { it.length() }
-    val hashSuffix = Regex("-[A-Za-z0-9_-]{8}(\\.[A-Za-z0-9]+)$")
-    val groups = files.groupBy { it.name.replace(hashSuffix, "$1") }
+    fun contentHash(file: java.io.File): String {
+      val digest = MessageDigest.getInstance("SHA-256")
+      file.inputStream().use { input ->
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+          val read = input.read(buffer)
+          if (read < 0) break
+          digest.update(buffer, 0, read)
+        }
+      }
+      return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+    val groups = files.groupBy { contentHash(it) }
     val dupGroups = groups.filter { it.value.size > 1 }
     val redundantBytes = dupGroups.values.sumOf { g -> g.drop(1).sumOf { it.length() } }
     logger.lifecycle(
       "[webassets] web assets: ${files.size} files / ${"%.1f".format(totalBytes / 1048576.0)} MB",
     )
     if (redundantBytes > 0) {
+      val examples = dupGroups.values.take(3).joinToString { group ->
+        group.joinToString(" / ") { it.relativeTo(targetSpaDir).invariantSeparatorsPath }
+      }
       logger.warn(
-        "[webassets] ${dupGroups.size} duplicate artifact groups (same content, different hash), ~" +
-          "${"%.1f".format(redundantBytes / 1048576.0)} MB wasted (e.g. ${dupGroups.keys.take(3).joinToString()}). " +
-          "Cause: porting/js vite emits into an outDir that is not emptied.",
+        "[webassets] duplicate artifact groups with identical content (count=${dupGroups.size}), ~" +
+          "${"%.1f".format(redundantBytes / 1048576.0)} MB of duplicate data before APK compression (e.g. $examples).",
       )
     }
   }

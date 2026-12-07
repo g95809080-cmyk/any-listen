@@ -10,6 +10,11 @@ import { destroyContext as disposeVmContext, type VmContext } from '@porting/shi
 import { sendIsolateContextMessage } from '@any-listen/app/modules/worker/extensionService/vm/hostContext/preloadFuncs'
 import { contextState } from '@any-listen/app/modules/worker/extensionService/vm/hostContext/state'
 
+interface IsolateContextObject {
+  onmessage(message: string): void
+  tiggerTimeout(id: string, type: 'timeout' | 'interval'): void
+}
+
 const handleCreateIsolateFuncs = (extension: AnyListen.Extension.Extension) => {
   const MAX_ISOLATE_CONTEXTS = 5
 
@@ -19,10 +24,7 @@ const handleCreateIsolateFuncs = (extension: AnyListen.Extension.Extension) => {
     string,
     {
       context: vm.Context
-      contextObj: {
-        onmessage: (message: string) => void
-        tiggerTimeout: (id: string, type: 'timeout' | 'interval') => void
-      }
+      contextObj: IsolateContextObject
     }
   >()
   const getIsolateContextInfo = (contextId: string) => {
@@ -58,9 +60,9 @@ const handleCreateIsolateFuncs = (extension: AnyListen.Extension.Extension) => {
   }
   const listenDestroyedEvent = () => {
     if (isListeningDestroyedEvent) return
-    isListeningDestroyedEvent = true
     const vmState = contextState.vmContexts.get(extension.id)
-    if (!vmState) return
+    if (!vmState) throw new Error(`Extension context not found for ${extension.id}`)
+    isListeningDestroyedEvent = true
     vmState.unsubscribeEvents.push(onExtensionDestroyed)
   }
   return {
@@ -89,24 +91,30 @@ const handleCreateIsolateFuncs = (extension: AnyListen.Extension.Extension) => {
               if (contextTimeouts.size >= 1000) {
                 throw new Error('Maximum number of timeouts (1000) reached')
               }
+              const trigger = () => {
+                try {
+                  isolateContexts.get(contextId)?.contextObj.tiggerTimeout(timerId, type)
+                } catch (error) {
+                  if (type === 'interval') {
+                    clearInterval(timeout)
+                    contextTimeouts.delete(timerId)
+                    if (!contextTimeouts.size) timeouts.delete(contextId)
+                  }
+                  console.error(`[extension ${extension.id}] isolate timer callback failed`, error)
+                }
+              }
               let timeout: NodeJS.Timeout
               switch (type) {
                 case 'timeout':
                   timeout = setTimeout(() => {
                     contextTimeouts.delete(timerId)
                     if (!contextTimeouts.size) timeouts.delete(contextId)
-                    const contextInfo = isolateContexts.get(contextId)
-                    if (!contextInfo) return
-                    contextInfo.contextObj.tiggerTimeout(timerId, 'timeout')
+                    trigger()
                   }, delay)
                   contextTimeouts.set(timerId, ['timeout', timeout])
                   break
                 case 'interval':
-                  timeout = setInterval(() => {
-                    const contextInfo = isolateContexts.get(contextId)
-                    if (!contextInfo) return
-                    contextInfo.contextObj.tiggerTimeout(timerId, 'interval')
-                  }, delay)
+                  timeout = setInterval(trigger, delay)
                   contextTimeouts.set(timerId, ['interval', timeout])
                   break
               }
@@ -137,7 +145,8 @@ const handleCreateIsolateFuncs = (extension: AnyListen.Extension.Extension) => {
           name: `isolate-${extension.id}.${id}.js`,
         }
       )
-      vm.runInContext(
+      try {
+        vm.runInContext(
         `(() => {
           const hostObj = globalThis.hostObj
           delete globalThis.hostObj
@@ -145,20 +154,24 @@ const handleCreateIsolateFuncs = (extension: AnyListen.Extension.Extension) => {
             hostObj.onmessage(JSON.stringify(message))
           }
 
-          const listeners = []
-          const MAX_LISTENERS = 20
-
           const timeouts = new Map()
+          let handleMessage
+
           const contextObj = {
             onmessage: (message) => {
               message = JSON.parse(message)
-              listeners.forEach((listener) => listener(message))
+              if (!handleMessage) return
+              try {
+                handleMessage(message)
+              } catch {}
             },
             tiggerTimeout: (id, type) => {
               const timeout = timeouts.get(id)
               if (timeout) {
                 if (type == 'timeout') timeouts.delete(id)
-                timeout()
+                try {
+                  timeout()
+                } catch {}
               }
             },
           }
@@ -167,15 +180,9 @@ const handleCreateIsolateFuncs = (extension: AnyListen.Extension.Extension) => {
             if (typeof listener !== 'function') {
               throw new TypeError('onmessage listener must be a function')
             }
-            if (listeners.length >= MAX_LISTENERS) {
-              throw new Error('Maximum number of onmessage listeners (' + MAX_LISTENERS + ') reached')
-            }
-            listeners.push(listener)
+            handleMessage = listener
             return () => {
-              const index = listeners.indexOf(listener)
-              if (index !== -1) {
-                listeners.splice(index, 1)
-              }
+              if (handleMessage === listener) handleMessage = undefined
             }
           }
 
@@ -210,10 +217,17 @@ const handleCreateIsolateFuncs = (extension: AnyListen.Extension.Extension) => {
           }
           globalThis.clearInterval = globalThis.clearTimeout
         })()`,
-        context
-      )
-      isolateContexts.set(id, { context, contextObj: context.contextObj })
-      vm.runInContext('delete globalThis.contextObj', context)
+          context,
+          { timeout: 10_000 },
+        )
+        const contextObj: IsolateContextObject = context.contextObj
+        vm.runInContext('delete globalThis.contextObj', context)
+        isolateContexts.set(id, { context, contextObj })
+      } catch (error) {
+        clearContextTimeouts(id)
+        disposeVmContext(context as unknown as VmContext)
+        throw error
+      }
       return id
     },
     async sendMessageToIsolateContext(contextId: string, message: string) {
@@ -223,10 +237,12 @@ const handleCreateIsolateFuncs = (extension: AnyListen.Extension.Extension) => {
     },
     async runInIsolateContext(contextId: string, code: string) {
       const contextInfo = getIsolateContextInfo(contextId)
-      vm.runInContext(code, contextInfo.context)
+      vm.runInContext(code, contextInfo.context, {
+        timeout: 10_000,
+      })
     },
     async runFileInIsolateContext(contextId: string, filePath: string) {
-      const contextInfo = getIsolateContextInfo(contextId)
+      getIsolateContextInfo(contextId)
       const pathMap = {
         [EXTENSION.storageDirPrefix]: joinPath(extension.dataDirectory, EXTENSION.storageDirName),
         [EXTENSION.extensionDirPrefix]: extension.directory,
@@ -246,7 +262,10 @@ const handleCreateIsolateFuncs = (extension: AnyListen.Extension.Extension) => {
       }
       const fullPath = normalizePath(filePath)
       if (!fullPath.startsWith(baseDir + path.sep)) throw new Error('Invalid path')
-      vm.runInContext(await fs.readFile(fullPath, 'utf-8'), contextInfo.context)
+      const code = await fs.readFile(fullPath, 'utf-8')
+      vm.runInContext(code, getIsolateContextInfo(contextId).context, {
+        timeout: 10_000,
+      })
     },
     async destroyIsolateContext(contextId: string) {
       const contextInfo = isolateContexts.get(contextId)
